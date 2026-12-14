@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 保留 just_audio_background / audio_service 的媒体通知按钮图标。
+
+     背景：AGP 9 在开启代码混淆（isMinifyEnabled = true）后会默认启用
+     资源压缩（resource shrinking）。audio_service 在运行时通过
+     Resources.getIdentifier() 按“名字”查找媒体通知的按钮图标：
+     audio_service_fast_forward / audio_service_fast_rewind /
+     audio_service_pause / audio_service_play_arrow /
+     audio_service_skip_next / audio_service_skip_previous /
+     audio_service_stop。这类按名字的引用对资源压缩器不可见，
+     这些图标会被判定为“不可达（is not reachable）”而从 release 包中移除。
+
+     后果：图标资源 id 解析为 0。Android 13+（含 Android 17 / API 37）
+     的 SystemUI 从 PlaybackState 渲染媒体控件时，会按 resId 加载自定义
+     动作图标，资源不存在会直接导致该媒体通知的数据加载失败，
+     表现为“媒体通知无法正常显示”；Android 12 及以下则显示空白按钮。
+
+     因此这里必须显式 keep 这些 drawable（通配符 audio_service_*），
+     防止 R8 资源压缩再次将它们移除。 -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/audio_service_*" />

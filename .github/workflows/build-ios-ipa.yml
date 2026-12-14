@@ -1,0 +1,75 @@
+name: Build iOS Unsigned IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: '选择 macOS 构建机池（默认池排队慢时可切换）'
+        type: choice
+        default: 'macos-15'
+        options:
+          - macos-15
+          - macos-26
+          - macos-15-intel
+          - macos-latest
+      build_name:
+        description: '可选版本号覆盖（留空则使用 pubspec.yaml 中的 version）'
+        required: false
+        default: ''
+
+jobs:
+  build-ios:
+    name: Build iOS (no-codesign IPA)
+    runs-on: ${{ github.event.inputs.runner || 'macos-15' }}
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.2'
+          channel: 'stable'
+          cache: true
+
+      - name: Verify Flutter, Xcode & CMake
+        run: |
+          flutter --version
+          xcodebuild -version
+          pod --version
+          command -v cmake || brew install cmake
+
+      - name: Install Dart dependencies & precache iOS artifacts
+        run: |
+          flutter pub get
+          flutter precache --ios
+
+      - name: Install CocoaPods dependencies
+        working-directory: ios
+        run: pod install --repo-update
+
+      - name: Build iOS Release (unsigned)
+        run: |
+          BUILD_ARGS="--release --no-codesign"
+          if [ -n "${{ github.event.inputs.build_name }}" ]; then
+            BUILD_ARGS="$BUILD_ARGS --build-name=${{ github.event.inputs.build_name }}"
+          fi
+          flutter build ios $BUILD_ARGS
+
+      - name: Package Unsigned IPA
+        run: |
+          rm -rf build/ios/ipa
+          mkdir -p build/ios/ipa/Payload
+          cp -R build/ios/iphoneos/Runner.app build/ios/ipa/Payload/Runner.app
+          cd build/ios/ipa
+          zip -r -9 MaiTTx-unsigned.ipa Payload
+          ls -lh MaiTTx-unsigned.ipa
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MaiTTx-iOS-unsigned-ipa
+          path: build/ios/ipa/MaiTTx-unsigned.ipa
+          retention-days: 14
