@@ -6,6 +6,7 @@ import 'package:flutter_soloud/flutter_soloud.dart';
 import 'package:maittx/services/cache/cache_manager.dart';
 import 'package:maittx/services/maimai/chart_engine/chart_answer_event.dart';
 import 'package:maittx/services/maimai/chart_engine/chart_answer_sounds.dart';
+import 'package:maittx/services/maimai/chart_engine/chart_sfx_track_renderer.dart';
 import 'package:maittx/services/maimai/chart_engine/chart_time_mapping.dart';
 import 'package:maittx/services/maimai/chart_engine/preview_audio_frame.dart';
 import 'package:maittx/services/maimai/simai_chart_parser.dart';
@@ -14,28 +15,28 @@ import 'package:maittx/services/song/music_playback_controller.dart';
 /// Owns the output clock and every sound belonging to a chart-preview session.
 ///
 /// Ordinary music playback remains on just_audio. This controller uses one
-/// SoLoud mixer for preview music, answer sounds, and its inaudible clock voice.
+/// SoLoud mixer for preview music, one streaming MajdataPlay-style SFX PCM
+/// track ([ChartSfxTrackRenderer] -> `SoLoud.setBufferStream`), and its
+/// inaudible clock voice.
 class ChartPreviewAudioController {
   ChartPreviewAudioController({SoLoud? engine})
     : _engine = engine ?? SoLoud.instance;
 
   static const Duration _anchorLead = Duration(milliseconds: 50);
   static const Duration _fadeDuration = Duration(milliseconds: 15);
-  static const Duration _lookAhead = Duration(milliseconds: 500);
-  static const Duration _scheduleHeartbeat = Duration(milliseconds: 250);
+  static const int _maxEngineVoices = 64;
 
-  /// Pending scheduler budget. Long travel whooshes remain in the map while
-  /// playing, so this must comfortably exceed a dense chart's per-window
-  /// voice count (tap success + answer tick + whooshes).
-  static const int _maxPendingAnswerVoices = 256;
-  static const int _maxEngineVoices = 256;
-
-  /// Conservative upper bound on any answer clip's duration at 1x speed
-  /// (the longest official slide whoosh is 4.8s). If a scheduled voice is
-  /// still alive past this window, SoLoud marked it INAUDIBLE and froze its
-  /// offset; reaping it prevents the zombie buildup that eventually starves
-  /// the mixer and corrupts resample buffers.
-  static const Duration _maxClipLifespan = Duration(seconds: 6);
+  static const int _sfxSampleRate = ChartSfxTrackRenderer.defaultSampleRate;
+  static const int _sfxChannels = 2;
+  static const int _sfxBytesPerFrame = _sfxChannels * 4; // f32le stereo
+  static const int _sfxChunkFrames = 12000; // 250ms per rendered chunk
+  static const int _sfxChunkBytes = _sfxChunkFrames * _sfxBytesPerFrame;
+  static const Duration _sfxMaxBufferDuration = Duration(seconds: 4);
+  static const int _sfxMaxBufferBytes = 4 * _sfxSampleRate * _sfxBytesPerFrame;
+  static const double _sfxTargetBufferedSeconds = 1.5;
+  static const double _sfxBufferingTimeNeeds = 0.05;
+  static const Duration _sfxFeedInterval = Duration(milliseconds: 150);
+  static const Duration _sfxRetireDisposeDelay = Duration(milliseconds: 60);
 
   /// Tap / BREAK / EX / SLIDE judgement sound index ranges (derived from
   /// [ChartAnswerSounds]).
@@ -57,6 +58,24 @@ class ChartPreviewAudioController {
   /// 正解音/判定音始终按原速（1.0x）播放，倍速设置仅作用于背景音乐与谱面推进。
   static const double answerPlaybackScale = 1.0;
 
+  /// 串行化全局 SoLoud 单例的会话生命周期，防止快速退出再进入另一首谱面时
+  /// 旧页面的异步 deinitAsync 与新页面的 init 产生竞态。
+  static Future<void> _engineLifecycleChain = Future<void>.value();
+
+  static Future<T> _runEngineLifecycle<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _engineLifecycleChain = _engineLifecycleChain
+        .catchError((Object _) {})
+        .then((_) async {
+          try {
+            completer.complete(await action());
+          } catch (error, stackTrace) {
+            completer.completeError(error, stackTrace);
+          }
+        });
+    return completer.future;
+  }
+
   final SoLoud _engine;
   final ChartPlaybackClock _clock = ChartPlaybackClock();
   final ChartVisualClockSmoother _visualClockSmoother =
@@ -65,14 +84,25 @@ class ChartPreviewAudioController {
   final ChartAnswerEventBuilder _eventBuilder = const ChartAnswerEventBuilder();
   final Stopwatch _visualWatch = Stopwatch();
   Duration _cachedOutputLatency = Duration.zero;
-  /// Active scheduled voices; one event may own several voices because
-  /// distinct note kinds play distinct answer sounds at the same timestamp.
-  final Map<int, List<SoundHandle>> _answerHandles = {};
-  final Set<int> _scheduledEventIndices = {};
 
   PreviewAudioPhase _phase = PreviewAudioPhase.loading;
   PreviewClockSource _clockSource = PreviewClockSource.frozen;
   AudioSource? _musicSource;
+
+  /// Decoded MajdataPlay SFX PCM clips mixed into the streaming SFX track.
+  final Map<int, ChartSfxPcm> _tapClips = {};
+  final Map<int, ChartSfxPcm> _breakClips = {};
+  final Map<int, ChartSfxPcm> _exClips = {};
+  final Map<int, ChartSfxPcm> _slideClips = {};
+  ChartSfxPcm? _breakTapClip;
+  ChartSfxPcm? _breakSlideClip;
+  ChartSfxPcm? _breakSlideEndClip;
+  ChartSfxPcm? _touchClip;
+  ChartSfxPcm? _hanabiClip;
+  ChartSfxPcm? _touchHoldRiserClip;
+  ChartSfxPcm? _answerTickClip;
+
+  /// Lightweight SoLoud sources kept for settings audition previews & clock.
   final Map<int, AudioSource> _tapSources = {};
   final Map<int, AudioSource> _breakSources = {};
   final Map<int, AudioSource> _exSources = {};
@@ -80,39 +110,38 @@ class ChartPreviewAudioController {
   AudioSource? _breakSlideSource;
   AudioSource? _answerTickSource;
 
-  /// Officially, judgement SEs played via SoundManager.PlayGameSingleSe
-  /// (BREAK/EX/SLIDE/BREAKSLIDE) own a per-purpose channel: starting a new
-  /// one stops the previous at the new event's engine timestamp. Tap success
-  /// and the answer tick use PlayGameSE and freely overlap instead.
-  final Map<ChartAnswerSound, SoundHandle> _channelHandles = {};
-  final Map<ChartAnswerSound, Duration> _channelTimes = {};
+  /// Two independent streaming SFX tracks:
+  /// - `_answerChannel`: MajdataPlay note/judge SFX (tap/ex/break/slide/touch/hanabi/riser)
+  ///   controlled by 正解音 settings.
+  /// - `_judgeChannel`: rhythmic guide click (`answer.wav`) controlled by 击打音 settings.
+  final _SfxStreamChannel _answerChannel = _SfxStreamChannel();
+  final _SfxStreamChannel _judgeChannel = _SfxStreamChannel();
+  final Float32List _sfxChunkScratch = Float32List(_sfxChunkFrames * _sfxChannels);
+  final Set<AudioSource> _retiredSfxSources = {};
+  final Set<Timer> _retireTimers = {};
 
-  /// Dense-gap tail trimming only exists to keep freely-overlapping voices
-  /// (tap success / answer tick) from smearing; channel-owned sounds replace
-  /// each other exactly like the game does.
-  static const Set<ChartAnswerSound> _channelSounds = {
-    ChartAnswerSound.ex,
-    ChartAnswerSound.breakNote,
-    ChartAnswerSound.slide,
-    ChartAnswerSound.breakSlide,
-  };
   SoundHandle? _musicHandle;
   SoundHandle? _clockHandle;
   Timer? _answerTimer;
   StreamSubscription<AudioDeviceStartFailure>? _deviceFailureSubscription;
   Future<void>? _prepareTask;
   List<ChartAnswerEvent> _events = const [];
+  List<ChartTouchHoldSpan> _touchHoldSpans = const [];
   ChartTimeMapping? _mapping;
   Duration _musicLength = Duration.zero;
   Duration _pausedPosition = Duration.zero;
   Duration _visualStartPosition = Duration.zero;
   Duration _startAnchor = Duration.zero;
+  Duration _musicStartEngineTime = Duration.zero;
   double _speed = 1;
   int _musicOffsetMs = 0;
   int _answerOffsetMs = 0;
+  int _judgeOffsetMs = 0;
   double _musicVolume = 0.8;
   double _answerVolume = 0.5;
+  double _judgeVolume = 0.5;
   bool _answerEnabled = false;
+  bool _judgeEnabled = false;
   int _answerSoundType = minAnswerSoundType;
   int _breakSoundType = minBreakSoundType;
   int _exSoundType = minExSoundType;
@@ -128,19 +157,24 @@ class ChartPreviewAudioController {
   PreviewAudioPhase get phase => _phase;
   bool get audioAvailable => _audioAvailable;
   bool get answerAvailable =>
-      _tapSources.isNotEmpty ||
-      _breakSources.isNotEmpty ||
-      _exSources.isNotEmpty ||
-      _slideSources.isNotEmpty ||
-      _breakSlideSource != null ||
-      _answerTickSource != null;
+      _tapClips.isNotEmpty ||
+      _breakClips.isNotEmpty ||
+      _exClips.isNotEmpty ||
+      _slideClips.isNotEmpty ||
+      _breakTapClip != null ||
+      _breakSlideClip != null ||
+      _breakSlideEndClip != null ||
+      _touchClip != null ||
+      _hanabiClip != null ||
+      _touchHoldRiserClip != null ||
+      _answerTickClip != null;
   int get answerSoundType => _answerSoundType;
   int get breakSoundType => _breakSoundType;
   int get exSoundType => _exSoundType;
   int get slideSoundType => _slideSoundType;
   Object? get lastError => _lastError;
 
-  AudioSource? _sourceFor(ChartAnswerSound sound) => switch (sound) {
+  AudioSource? _previewSourceFor(ChartAnswerSound sound) => switch (sound) {
     ChartAnswerSound.tap =>
       _tapSources[_answerSoundType] ?? _tapSources.values.firstOrNull,
     ChartAnswerSound.ex =>
@@ -151,6 +185,42 @@ class ChartPreviewAudioController {
       _slideSources[_slideSoundType] ?? _slideSources.values.firstOrNull,
     ChartAnswerSound.breakSlide => _breakSlideSource,
     ChartAnswerSound.answerTick => _answerTickSource,
+    ChartAnswerSound.breakTap =>
+      _breakSources[_breakSoundType] ?? _breakSources.values.firstOrNull,
+    ChartAnswerSound.breakSlideEnd => _breakSlideSource,
+    ChartAnswerSound.touch =>
+      _tapSources[_answerSoundType] ?? _tapSources.values.firstOrNull,
+    ChartAnswerSound.hanabi => null,
+    ChartAnswerSound.touchHoldRiser => null,
+  };
+
+  Map<ChartAnswerSound, ChartSfxPcm> _currentAnswerClips() {
+    final map = <ChartAnswerSound, ChartSfxPcm>{};
+    final tap = _tapClips[_answerSoundType] ?? _tapClips.values.firstOrNull;
+    if (tap != null) map[ChartAnswerSound.tap] = tap;
+    final ex = _exClips[_exSoundType] ?? _exClips.values.firstOrNull;
+    if (ex != null) map[ChartAnswerSound.ex] = ex;
+    final brk = _breakClips[_breakSoundType] ?? _breakClips.values.firstOrNull;
+    if (brk != null) map[ChartAnswerSound.breakNote] = brk;
+    final slide = _slideClips[_slideSoundType] ?? _slideClips.values.firstOrNull;
+    if (slide != null) map[ChartAnswerSound.slide] = slide;
+    if (_breakTapClip != null) map[ChartAnswerSound.breakTap] = _breakTapClip!;
+    if (_breakSlideClip != null) {
+      map[ChartAnswerSound.breakSlide] = _breakSlideClip!;
+    }
+    if (_breakSlideEndClip != null) {
+      map[ChartAnswerSound.breakSlideEnd] = _breakSlideEndClip!;
+    }
+    if (_touchClip != null) map[ChartAnswerSound.touch] = _touchClip!;
+    if (_hanabiClip != null) map[ChartAnswerSound.hanabi] = _hanabiClip!;
+    if (_touchHoldRiserClip != null) {
+      map[ChartAnswerSound.touchHoldRiser] = _touchHoldRiserClip!;
+    }
+    return map;
+  }
+
+  Map<ChartAnswerSound, ChartSfxPcm> _currentJudgeClips() => {
+    if (_answerTickClip != null) ChartAnswerSound.answerTick: _answerTickClip!,
   };
 
   Future<void> prepare({
@@ -160,9 +230,12 @@ class ChartPreviewAudioController {
     required double speed,
     required int musicOffsetMs,
     required int answerOffsetMs,
+    int? judgeOffsetMs,
     required double musicVolume,
     required double answerVolume,
+    double? judgeVolume,
     required bool answerEnabled,
+    bool? judgeEnabled,
     int answerSoundType = minAnswerSoundType,
     int breakSoundType = minBreakSoundType,
     int exSoundType = minExSoundType,
@@ -175,12 +248,16 @@ class ChartPreviewAudioController {
     _lastError = null;
     _mapping = mapping;
     _events = _eventBuilder.build(chart);
+    _touchHoldSpans = _eventBuilder.buildTouchHoldSpans(chart);
     _speed = _clampSpeed(speed);
     _musicOffsetMs = musicOffsetMs;
     _answerOffsetMs = answerOffsetMs;
+    _judgeOffsetMs = judgeOffsetMs ?? answerOffsetMs;
     _musicVolume = _clampVolume(musicVolume);
     _answerVolume = _clampVolume(answerVolume);
+    _judgeVolume = _clampVolume(judgeVolume ?? answerVolume);
     _answerEnabled = answerEnabled;
+    _judgeEnabled = judgeEnabled ?? answerEnabled;
     _answerSoundType = answerSoundType.clamp(
       minAnswerSoundType,
       maxAnswerSoundType,
@@ -200,14 +277,11 @@ class ChartPreviewAudioController {
 
   Future<void> _prepare(int generation, String musicUrl) async {
     AudioSource? music;
-    final answers = <AudioSource>[];
+    final previewSources = <AudioSource>[];
     try {
       await MusicPlaybackController.instance.claimChartPreview(musicUrl);
       if (!_isCurrent(generation)) return;
 
-      // flutter_soloud has no Web engine. Use the application's just_audio
-      // player for the music while the preview keeps its wall-clock timeline.
-      // This avoids invoking SoLoud's native JS bindings on Chrome.
       if (kIsWeb) {
         _webMusicUrl = musicUrl;
         _audioAvailable = true;
@@ -216,12 +290,13 @@ class ChartPreviewAudioController {
         return;
       }
 
-      if (!await _initializeEngine()) {
+      if (!await _runEngineLifecycle(_initializeEngine)) {
         _audioAvailable = false;
         _phase = PreviewAudioPhase.visualOnly;
         _lastError = StateError('音频设备无法启动');
         return;
       }
+      if (!_isCurrent(generation)) return;
       _deviceFailureSubscription ??= _engine.audioDeviceStartFailures.listen((
         _,
       ) {
@@ -230,15 +305,9 @@ class ChartPreviewAudioController {
         _fallbackToVisualOnly();
       });
 
-      if (kIsWeb) {
-        // On Web the browser owns the file system. loadUrl fetches the complete
-        // response and hands its bytes to loadMem in memory mode.
-        music = await _engine.loadUrl(musicUrl, mode: LoadMode.memory);
-      } else {
-        final cachedFile = await CustomCacheManager.getMusicFile(musicUrl);
-        if (!_isCurrent(generation)) return;
-        music = await _engine.loadFile(cachedFile.path, mode: LoadMode.memory);
-      }
+      final cachedFile = await CustomCacheManager.getMusicFile(musicUrl);
+      if (!_isCurrent(generation)) return;
+      music = await _engine.loadFile(cachedFile.path, mode: LoadMode.memory);
       if (!_isCurrent(generation)) {
         await _disposeSource(music);
         return;
@@ -252,84 +321,148 @@ class ChartPreviewAudioController {
         availableAssets = null;
       }
 
-      final taps = <int, AudioSource>{};
+      final tapClips = <int, ChartSfxPcm>{};
+      final tapSources = <int, AudioSource>{};
       for (final sound in ChartAnswerSounds.tap) {
-        final source = await _loadAnswerAsset(
+        final loaded = await _loadSfxAsset(
           sound.asset,
           availableAssets: availableAssets,
+          loadPreviewSource: true,
         );
-        if (source != null) {
-          taps[sound.type] = source;
-          answers.add(source);
+        if (loaded.pcm != null) tapClips[sound.type] = loaded.pcm!;
+        if (loaded.previewSource != null) {
+          tapSources[sound.type] = loaded.previewSource!;
+          previewSources.add(loaded.previewSource!);
         }
       }
-      final breaks = <int, AudioSource>{};
+
+      final breakClips = <int, ChartSfxPcm>{};
+      final breakSources = <int, AudioSource>{};
       for (final sound in ChartAnswerSounds.breaks) {
-        final source = await _loadAnswerAsset(
+        final loaded = await _loadSfxAsset(
           sound.asset,
           availableAssets: availableAssets,
+          loadPreviewSource: true,
         );
-        if (source != null) {
-          breaks[sound.type] = source;
-          answers.add(source);
+        if (loaded.pcm != null) breakClips[sound.type] = loaded.pcm!;
+        if (loaded.previewSource != null) {
+          breakSources[sound.type] = loaded.previewSource!;
+          previewSources.add(loaded.previewSource!);
         }
       }
-      final exclips = <int, AudioSource>{};
+
+      final exClips = <int, ChartSfxPcm>{};
+      final exSources = <int, AudioSource>{};
       for (final sound in ChartAnswerSounds.ex) {
-        final source = await _loadAnswerAsset(
+        final loaded = await _loadSfxAsset(
           sound.asset,
           availableAssets: availableAssets,
+          loadPreviewSource: true,
         );
-        if (source != null) {
-          exclips[sound.type] = source;
-          answers.add(source);
+        if (loaded.pcm != null) exClips[sound.type] = loaded.pcm!;
+        if (loaded.previewSource != null) {
+          exSources[sound.type] = loaded.previewSource!;
+          previewSources.add(loaded.previewSource!);
         }
       }
-      final slides = <int, AudioSource>{};
+
+      final slideClips = <int, ChartSfxPcm>{};
+      final slideSources = <int, AudioSource>{};
       for (final sound in ChartAnswerSounds.slide) {
-        final source = await _loadAnswerAsset(
+        final loaded = await _loadSfxAsset(
           sound.asset,
           availableAssets: availableAssets,
+          loadPreviewSource: true,
         );
-        if (source != null) {
-          slides[sound.type] = source;
-          answers.add(source);
+        if (loaded.pcm != null) slideClips[sound.type] = loaded.pcm!;
+        if (loaded.previewSource != null) {
+          slideSources[sound.type] = loaded.previewSource!;
+          previewSources.add(loaded.previewSource!);
         }
       }
-      final breakSlide = await _loadAnswerAsset(
+
+      final breakTap = await _loadSfxAsset(
+        ChartAnswerSounds.breakTapAsset,
+        availableAssets: availableAssets,
+      );
+      final breakSlide = await _loadSfxAsset(
         ChartAnswerSounds.breakSlideAsset,
         availableAssets: availableAssets,
+        loadPreviewSource: true,
       );
-      if (breakSlide != null) answers.add(breakSlide);
-      final answerTick = await _loadAnswerAsset(
-        ChartAnswerSounds.answerTickAsset,
+      if (breakSlide.previewSource != null) {
+        previewSources.add(breakSlide.previewSource!);
+      }
+      final breakSlideEnd = await _loadSfxAsset(
+        ChartAnswerSounds.breakSlideEndAsset,
         availableAssets: availableAssets,
       );
-      if (answerTick != null) answers.add(answerTick);
+      final touch = await _loadSfxAsset(
+        ChartAnswerSounds.touchAsset,
+        availableAssets: availableAssets,
+      );
+      final hanabi = await _loadSfxAsset(
+        ChartAnswerSounds.hanabiAsset,
+        availableAssets: availableAssets,
+      );
+      final touchHoldRiser = await _loadSfxAsset(
+        ChartAnswerSounds.touchHoldRiserAsset,
+        availableAssets: availableAssets,
+      );
+      final answerTick = await _loadSfxAsset(
+        ChartAnswerSounds.answerTickAsset,
+        availableAssets: availableAssets,
+        loadPreviewSource: true,
+      );
+      if (answerTick.previewSource != null) {
+        previewSources.add(answerTick.previewSource!);
+      }
+
       if (!_isCurrent(generation)) {
         await _disposeSource(music);
-        for (final source in answers) {
+        for (final source in previewSources) {
           await _disposeSource(source);
         }
         return;
       }
 
       _musicSource = music;
+      _tapClips
+        ..clear()
+        ..addAll(tapClips);
+      _breakClips
+        ..clear()
+        ..addAll(breakClips);
+      _exClips
+        ..clear()
+        ..addAll(exClips);
+      _slideClips
+        ..clear()
+        ..addAll(slideClips);
+      _breakTapClip = breakTap.pcm;
+      _breakSlideClip = breakSlide.pcm;
+      _breakSlideEndClip = breakSlideEnd.pcm;
+      _touchClip = touch.pcm;
+      _hanabiClip = hanabi.pcm;
+      _touchHoldRiserClip = touchHoldRiser.pcm;
+      _answerTickClip = answerTick.pcm;
+
       _tapSources
         ..clear()
-        ..addAll(taps);
+        ..addAll(tapSources);
       _breakSources
         ..clear()
-        ..addAll(breaks);
+        ..addAll(breakSources);
       _exSources
         ..clear()
-        ..addAll(exclips);
+        ..addAll(exSources);
       _slideSources
         ..clear()
-        ..addAll(slides);
-      _breakSlideSource = breakSlide;
-      _answerTickSource = answerTick;
-      answers.clear();
+        ..addAll(slideSources);
+      _breakSlideSource = breakSlide.previewSource;
+      _answerTickSource = answerTick.previewSource;
+      previewSources.clear();
+
       _musicLength = _engine.getLength(music);
       _audioAvailable = true;
       _phase = PreviewAudioPhase.paused;
@@ -338,7 +471,7 @@ class ChartPreviewAudioController {
       if (music != null && !identical(music, _musicSource)) {
         await _disposeSource(music);
       }
-      for (final source in answers) {
+      for (final source in previewSources) {
         await _disposeSource(source);
       }
       if (!_isCurrent(generation)) return;
@@ -353,23 +486,36 @@ class ChartPreviewAudioController {
 
   bool _isCurrent(int generation) => !_disposed && generation == _generation;
 
-  Future<AudioSource?> _loadAnswerAsset(
+  Future<({ChartSfxPcm? pcm, AudioSource? previewSource})> _loadSfxAsset(
     String path, {
     Set<String>? availableAssets,
+    bool loadPreviewSource = false,
   }) async {
     if (availableAssets != null && !availableAssets.contains(path)) {
-      return null;
+      return (pcm: null, previewSource: null);
     }
     try {
       final data = await rootBundle.load(path);
-      return await _engine.loadMem(
-        path,
-        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
-        mode: LoadMode.memory,
+      final bytes = data.buffer.asUint8List(
+        data.offsetInBytes,
+        data.lengthInBytes,
       );
+      final pcm = ChartSfxPcm.decodeWav(
+        bytes,
+        targetSampleRate: _sfxSampleRate,
+      );
+      AudioSource? previewSource;
+      if (loadPreviewSource && _engine.isInitialized) {
+        previewSource = await _engine.loadMem(
+          path,
+          bytes,
+          mode: LoadMode.memory,
+        );
+      }
+      return (pcm: pcm, previewSource: previewSource);
     } catch (error) {
       debugPrint('谱面预览正解音解码失败($path): $error');
-      return null;
+      return (pcm: null, previewSource: null);
     }
   }
 
@@ -380,25 +526,27 @@ class ChartPreviewAudioController {
       return true;
     }
 
-    const configurations = [
-      (buffer: 1024, devicePeriod: 256, renderAhead: 1024),
-      (buffer: 2048, devicePeriod: 512, renderAhead: 2048),
-    ];
-    for (final configuration in configurations) {
+    // 显式关闭 renderAheadFrames（设为 0），走 SoLoud 经典确定性直接混音路径：
+    // 1. 避免 flutter_soloud 5.0.2 render-ahead retroactive re-mix 在半程调速/
+    //    调音量时回滚音乐 seek 状态或破坏排程；
+    // 2. 直混路径下 getPlayheadTime() == getEngineTime()，音乐与流式 SFX 轨道
+    //    共享同一单调采样时钟域，实现零漂移采样级对齐。
+    const bufferSizes = [1024, 2048];
+    for (final bufferSize in bufferSizes) {
       try {
         await _engine.init(
-          sampleRate: 48000,
+          sampleRate: _sfxSampleRate,
           channels: Channels.stereo,
           lowLatency: true,
-          bufferSize: configuration.buffer,
-          devicePeriodFrames: configuration.devicePeriod,
-          renderAheadFrames: configuration.renderAhead,
+          bufferSize: bufferSize,
+          devicePeriodFrames: 0,
+          renderAheadFrames: 0,
         );
         _engine.setMaxActiveVoiceCount(_maxEngineVoices);
         await _engine.startAudioDevice();
         return true;
       } catch (error) {
-        debugPrint('SoLoud 预览音频配置初始化失败: $error');
+        debugPrint('SoLoud 预览音频配置初始化失败(bufferSize=$bufferSize): $error');
         if (_engine.isInitialized) {
           try {
             await _engine.deinitAsync();
@@ -425,7 +573,7 @@ class ChartPreviewAudioController {
 
     try {
       await _engine.startAudioDevice();
-      await _cancelAnswerVoices();
+      _stopAllSfxStreams(fadeOut: false);
       _fadeAndStopMusic();
       _ensureClockVoice();
 
@@ -446,7 +594,7 @@ class ChartPreviewAudioController {
       _phase = PreviewAudioPhase.starting;
       _musicEnded = false;
       _startMusicAt(anchor, _pausedPosition);
-      if (_answerEnabled) _startAnswerScheduler();
+      _startActiveSfxStreamsAt(anchor, _pausedPosition);
     } catch (error, stackTrace) {
       debugPrint('谱面预览音频启动失败: $error');
       debugPrintStack(label: '谱面预览音频启动堆栈', stackTrace: stackTrace);
@@ -542,18 +690,19 @@ class ChartPreviewAudioController {
           )
         : Duration.zero;
     final musicStart = anchor + beforeMusicStart;
-      final handle = _engine.playScheduled(
-        source,
-        musicStart,
-        volume: 0,
-        scale: _speed,
-      );
-      if (!_engine.getIsValidVoiceHandle(handle)) {
-        throw StateError('无法创建谱面音乐 voice');
-      }
-      _engine.setProtectVoice(handle, true);
-      _engine.setInaudibleBehavior(handle, true, false);
-      _musicHandle = handle;
+    _musicStartEngineTime = musicStart;
+    final handle = _engine.playScheduled(
+      source,
+      musicStart,
+      volume: 0,
+      scale: _speed,
+    );
+    if (!_engine.getIsValidVoiceHandle(handle)) {
+      throw StateError('无法创建谱面音乐 voice');
+    }
+    _engine.setProtectVoice(handle, true);
+    _engine.setInaudibleBehavior(handle, true, false);
+    _musicHandle = handle;
     if (sourceOffset > Duration.zero) _engine.seek(handle, sourceOffset);
     _engine.fadeScheduled(handle, musicStart, _musicVolume, _fadeDuration);
   }
@@ -574,7 +723,7 @@ class ChartPreviewAudioController {
       }
     } catch (error) {
       debugPrint('谱面预览音乐淡出失败: $error');
-      _stopHandle(handle);
+      unawaited(_stopHandle(handle));
     }
   }
 
@@ -592,26 +741,24 @@ class ChartPreviewAudioController {
     _smoothWallWatch.stop();
     _visualClockSmoother.reset();
     _clock.clear();
-    _cancelAnswerTimer();
     _webMusicStartTimer?.cancel();
     _webMusicStartTimer = null;
     if (kIsWeb) {
       await MusicPlaybackController.instance.player.pause();
       return;
     }
-    await _cancelAnswerVoices();
+    _stopAllSfxStreams(fadeOut: true);
     _fadeAndStopMusic();
     final clockHandle = _clockHandle;
     _clockHandle = null;
-    if (clockHandle != null) _stopHandle(clockHandle);
+    if (clockHandle != null) unawaited(_stopHandle(clockHandle));
   }
 
   Future<void> seek(Duration chartPosition) async {
     _pausedPosition = _nonNegative(chartPosition);
     _visualClockSmoother.reset();
     _clock.clear();
-    _cancelAnswerTimer();
-    await _cancelAnswerVoices();
+    _stopAllSfxStreams(fadeOut: false);
     _fadeAndStopMusic();
     _musicEnded = false;
     if (_phase != PreviewAudioPhase.playing &&
@@ -648,12 +795,37 @@ class ChartPreviewAudioController {
     if (!active || !_audioAvailable || !_engine.isInitialized) return;
 
     final engineTime = _engine.getEngineTime();
-    _clock.setSpeedAt(engineTime, next);
-    final musicHandle = _musicHandle;
-    if (musicHandle != null && _engine.getIsValidVoiceHandle(musicHandle)) {
-      _engine.setRelativePlaySpeed(musicHandle, next);
+    if (engineTime < _startAnchor) {
+      // 尚未抵达起播锚点：直接以新倍速重建当前锚点，避免分段早于 _startAnchor。
+      final position = _pausedPosition;
+      _stopAllSfxStreams(fadeOut: false);
+      _fadeAndStopMusic();
+      final anchor = engineTime + _anchorLead;
+      _startAnchor = anchor;
+      _clock.start(engineTime: anchor, chartTime: position, speed: next);
+      _startMusicAt(anchor, position);
+      _startActiveSfxStreamsAt(anchor, position);
+      return;
     }
-    await _rescheduleAnswers();
+
+    _clock.setSpeedAt(engineTime, next);
+    final currentChart = _clock.positionAt(engineTime);
+    if (engineTime < _musicStartEngineTime) {
+      // 尚处前奏（音乐延迟等待起播阶段）：必须按新倍速重算 musicStart。
+      _fadeAndStopMusic();
+      _startMusicAt(engineTime, currentChart);
+    } else {
+      final musicHandle = _musicHandle;
+      if (musicHandle != null && _engine.getIsValidVoiceHandle(musicHandle)) {
+        _engine.setRelativePlaySpeed(musicHandle, next);
+      }
+    }
+    _rebuildSfxStreamsAt(
+      engineTime,
+      currentChart,
+      rebuildAnswer: _answerEnabled,
+      rebuildJudge: _judgeEnabled,
+    );
   }
 
   Future<void> setChart(SimaiChart chart, Duration position) async {
@@ -662,6 +834,7 @@ class ChartPreviewAudioController {
         _phase == PreviewAudioPhase.starting;
     if (active) await pause();
     _events = _eventBuilder.build(chart);
+    _touchHoldSpans = _eventBuilder.buildTouchHoldSpans(chart);
     await seek(position);
     if (active) await start();
   }
@@ -670,10 +843,13 @@ class ChartPreviewAudioController {
     required ChartTimeMapping mapping,
     required int musicOffsetMs,
     required int answerOffsetMs,
+    int? judgeOffsetMs,
   }) async {
+    final nextJudgeOffset = judgeOffsetMs ?? _judgeOffsetMs;
     final musicChanged = musicOffsetMs != _musicOffsetMs;
     final answerChanged = answerOffsetMs != _answerOffsetMs;
-    if (!musicChanged && !answerChanged) return;
+    final judgeChanged = nextJudgeOffset != _judgeOffsetMs;
+    if (!musicChanged && !answerChanged && !judgeChanged) return;
     final active =
         _phase == PreviewAudioPhase.playing ||
         _phase == PreviewAudioPhase.starting;
@@ -681,8 +857,9 @@ class ChartPreviewAudioController {
     _mapping = mapping;
     _musicOffsetMs = musicOffsetMs;
     _answerOffsetMs = answerOffsetMs;
+    _judgeOffsetMs = nextJudgeOffset;
     if (musicChanged && active) {
-      await _cancelAnswerVoices();
+      _stopAllSfxStreams(fadeOut: true);
       _fadeAndStopMusic();
       final anchor = _engine.getEngineTime() + _anchorLead;
       _startAnchor = anchor;
@@ -695,36 +872,64 @@ class ChartPreviewAudioController {
       _phase = PreviewAudioPhase.starting;
       _pausedPosition = position;
       _startMusicAt(anchor, position);
-      if (_answerEnabled) _startAnswerScheduler();
-    } else if (answerChanged) {
-      await _rescheduleAnswers();
+      _startActiveSfxStreamsAt(anchor, position);
+    } else if (active && (answerChanged || judgeChanged)) {
+      _rescheduleSfx(
+        answer: answerChanged && _answerEnabled,
+        judge: judgeChanged && _judgeEnabled,
+      );
     }
   }
 
-  void setVolumes({required double music, required double answer}) {
-    _musicVolume = _clampVolume(music);
-    _answerVolume = _clampVolume(answer);
+  void setVolumes({required double music, required double answer, double? judge}) {
+    final nextMusic = _clampVolume(music);
+    final nextAnswer = _clampVolume(answer);
+    final nextJudge = _clampVolume(judge ?? _judgeVolume);
+    final musicChanged = (nextMusic - _musicVolume).abs() >= 1e-6;
+    final answerChanged = (nextAnswer - _answerVolume).abs() >= 1e-6;
+    final judgeChanged = (nextJudge - _judgeVolume).abs() >= 1e-6;
+    _musicVolume = nextMusic;
+    _answerVolume = nextAnswer;
+    _judgeVolume = nextJudge;
     if (kIsWeb) {
-      unawaited(_setWebMusicVolume());
+      if (musicChanged) unawaited(_setWebMusicVolume());
       return;
     }
-    final musicHandle = _musicHandle;
-    if (musicHandle != null && _engine.isInitialized) {
-      try {
-        if (_engine.getIsValidVoiceHandle(musicHandle)) {
-          _engine.setVolume(musicHandle, _musicVolume);
+    if (!_engine.isInitialized) return;
+    if (musicChanged) {
+      final musicHandle = _musicHandle;
+      if (musicHandle != null) {
+        try {
+          if (_engine.getIsValidVoiceHandle(musicHandle)) {
+            _engine.setVolume(musicHandle, _musicVolume);
+          }
+        } catch (error) {
+          debugPrint('谱面预览音乐音量更新失败: $error');
         }
-      } catch (error) {
-        debugPrint('谱面预览音乐音量更新失败: $error');
       }
     }
-    for (final handles in _answerHandles.values) {
-      for (final handle in handles) {
+    if (answerChanged) {
+      final handle = _answerChannel.handle;
+      if (handle != null) {
         try {
           if (_engine.getIsValidVoiceHandle(handle)) {
             _engine.setVolume(handle, _answerVolume);
           }
-        } catch (_) {}
+        } catch (error) {
+          debugPrint('谱面预览正解音音量更新失败: $error');
+        }
+      }
+    }
+    if (judgeChanged) {
+      final handle = _judgeChannel.handle;
+      if (handle != null) {
+        try {
+          if (_engine.getIsValidVoiceHandle(handle)) {
+            _engine.setVolume(handle, _judgeVolume);
+          }
+        } catch (error) {
+          debugPrint('谱面预览击打音音量更新失败: $error');
+        }
       }
     }
   }
@@ -737,47 +942,49 @@ class ChartPreviewAudioController {
     }
   }
 
-  /// Hot-switches the tap success sound (official タップ成功音 Se1..Se8).
-  /// All eight variants stay decoded in memory so switching is instant.
+  /// Hot-switches the tap success sound.
   Future<void> setAnswerSoundType(int type) async {
     final next = type.clamp(minAnswerSoundType, maxAnswerSoundType);
     if (_answerSoundType == next) return;
     _answerSoundType = next;
-    await _rescheduleAnswers();
+    _rescheduleSfx(answer: true, judge: false);
   }
 
-  /// Hot-switches the BREAK judgement sound (官方 ブレイク判定サウンド 31 种).
+  /// Hot-switches the BREAK judgement sound.
   Future<void> setBreakSoundType(int type) async {
     final next = type.clamp(minBreakSoundType, maxBreakSoundType);
     if (_breakSoundType == next) return;
     _breakSoundType = next;
-    await _rescheduleAnswers();
+    _rescheduleSfx(answer: true, judge: false);
   }
 
-  /// Hot-switches the EX judgement sound (官方 EX判定サウンド 7 种).
+  /// Hot-switches the EX judgement sound.
   Future<void> setExSoundType(int type) async {
     final next = type.clamp(minExSoundType, maxExSoundType);
     if (_exSoundType == next) return;
     _exSoundType = next;
-    await _rescheduleAnswers();
+    _rescheduleSfx(answer: true, judge: false);
   }
 
-  /// Hot-switches the SLIDE travel whoosh (官方 スライド判定サウンド 31 种).
+  /// Hot-switches the SLIDE travel whoosh.
   Future<void> setSlideSoundType(int type) async {
     final next = type.clamp(minSlideSoundType, maxSlideSoundType);
     if (_slideSoundType == next) return;
     _slideSoundType = next;
-    await _rescheduleAnswers();
+    _rescheduleSfx(answer: true, judge: false);
   }
 
   /// Immediately plays the given answer clip so the settings page can let
   /// users audition sound types.
   void playAnswerPreview(ChartAnswerSound sound) {
     if (!answerAvailable || !_engine.isInitialized) return;
-    final source = _sourceFor(sound);
+    final source = _previewSourceFor(sound);
     if (source == null) return;
+    final previewVolume = sound == ChartAnswerSound.answerTick
+        ? _judgeVolume
+        : _answerVolume;
     try {
-      _engine.play(source, volume: _answerVolume);
+      _engine.play(source, volume: previewVolume);
     } catch (error) {
       debugPrint('谱面预览正解音试听失败: $error');
     }
@@ -787,13 +994,27 @@ class ChartPreviewAudioController {
     if (_answerEnabled == enabled) return;
     _answerEnabled = enabled;
     if (!enabled) {
-      _cancelAnswerTimer();
-      await _cancelAnswerVoices();
+      _stopChannel(_answerChannel, fadeOut: true);
+      _syncFeedTimer();
       return;
     }
     if (_phase == PreviewAudioPhase.playing ||
         _phase == PreviewAudioPhase.starting) {
-      _startAnswerScheduler();
+      _rescheduleSfx(answer: true, judge: false);
+    }
+  }
+
+  Future<void> setJudgeEnabled(bool enabled) async {
+    if (_judgeEnabled == enabled) return;
+    _judgeEnabled = enabled;
+    if (!enabled) {
+      _stopChannel(_judgeChannel, fadeOut: true);
+      _syncFeedTimer();
+      return;
+    }
+    if (_phase == PreviewAudioPhase.playing ||
+        _phase == PreviewAudioPhase.starting) {
+      _rescheduleSfx(answer: false, judge: true);
     }
   }
 
@@ -872,179 +1093,276 @@ class ChartPreviewAudioController {
     );
   }
 
-  void _startAnswerScheduler() {
-    if (!_answerEnabled) return;
-    _cancelAnswerTimer();
-    _scheduleAnswerEvents();
-    _answerTimer = Timer.periodic(_scheduleHeartbeat, (_) {
-      _scheduleAnswerEvents();
-      if (kDebugMode && kDebugPrintVoiceStats) {
-        var pending = 0;
-        for (final handles in _answerHandles.values) {
-          pending += handles.length;
-        }
-        debugPrint(
-          '正解音voice统计: active=${_engine.isInitialized ? _engine.getActiveVoiceCount() : -1} '
-          'pending=$pending events=${_scheduledEventIndices.length}',
-        );
-      }
-    });
-  }
-
-  /// Debug-only switch for per-heartbeat voice statistics while testing.
-  static const bool kDebugPrintVoiceStats = bool.fromEnvironment(
-    'MAITTX_VOICE_STATS',
-  );
-
   void _cancelAnswerTimer() {
     _answerTimer?.cancel();
     _answerTimer = null;
   }
 
-  Future<void> _rescheduleAnswers() async {
-    if (!_audioAvailable || !_engine.isInitialized) return;
-    await _cancelAnswerVoices();
-    if (_answerEnabled &&
-        (_phase == PreviewAudioPhase.playing ||
-            _phase == PreviewAudioPhase.starting)) {
-      _scheduleAnswerEvents();
-    }
-  }
-
-  void _scheduleAnswerEvents() {
-    if (!_answerEnabled ||
-        !_audioAvailable ||
+  void _rescheduleSfx({required bool answer, required bool judge}) {
+    if (!_audioAvailable ||
         !_engine.isInitialized ||
         (_phase != PreviewAudioPhase.playing &&
             _phase != PreviewAudioPhase.starting)) {
       return;
     }
-    if (!answerAvailable) return;
-
-    _answerHandles.removeWhere((index, handles) {
-      handles.removeWhere((handle) => !_engine.getIsValidVoiceHandle(handle));
-      return handles.isEmpty;
-    });
-    final outputTime = _engine.getPlayheadTime();
-    var outputChart = _clock.positionAt(outputTime);
-    if (_phase == PreviewAudioPhase.starting && outputTime < _startAnchor) {
-      outputChart = _clock.positionAtOutput(
-        outputTime,
-        anchor: _startAnchor,
-        positionAtAnchor: _pausedPosition,
-      );
-    }
-    // Reap zombie voices: if SoLoud ever excludes a voice from its audible
-    // set, it stops advancing and never reaches hasEnded(), staying in the
-    // voice table forever. Any event older than the longest clip span has
-    // definitely finished playing.
-    // 正解音按 1.0x 原速播放，最长素材真实耗时不超过 _maxClipLifespan，
-    // 换算到谱面时间轴即为 _maxClipLifespan * _speed。
-    final maxAge = Duration(
-      microseconds: (_maxClipLifespan.inMicroseconds * _speed).round(),
-    );
-    _answerHandles.removeWhere((index, handles) {
-      if (index >= _events.length) return true;
-      final age =
-          outputChart -
-          ChartAnswerSchedule.sourceStartTime(_events[index], _answerOffsetMs);
-      if (age <= maxAge) return false;
-      for (final handle in handles) {
-        unawaited(_stopHandle(handle));
-      }
-      return true;
-    });
-    var horizon = _clock.positionAt(outputTime + _lookAhead);
-    if (horizon < _pausedPosition && _phase == PreviewAudioPhase.starting) {
-      horizon = _pausedPosition + _lookAhead;
-    }
-
-    var pendingVoices = 0;
-    for (final handles in _answerHandles.values) {
-      pendingVoices += handles.length;
-    }
-    final eligible = ChartAnswerSchedule.selectIndexes(
-      events: _events,
-      chartPosition: outputChart,
-      throughChartPosition: horizon,
-      offsetMs: _answerOffsetMs,
-      alreadyScheduled: _scheduledEventIndices,
-      maxVoices: _maxPendingAnswerVoices - pendingVoices,
-    );
-    for (final index in eligible) {
-      final event = _events[index];
-      final sourceStartChart = ChartAnswerSchedule.sourceStartTime(
-        event,
-        _answerOffsetMs,
-      );
-      final scheduledAt = _clock.engineTimeAt(sourceStartChart);
-      if (!ChartAnswerSchedule.isAheadOfOutput(scheduledAt, outputTime)) {
-        continue;
-      }
-      final trimDuration = ChartAnswerSchedule.tailLimit(
-        events: _events,
-        index: index,
-        speed: _speed,
-      );
-
-      final handles = <SoundHandle>[];
-      for (final sound in event.sounds) {
-        final source = _sourceFor(sound);
-        if (source == null) continue;
-        try {
-          // Channel-owned sounds (EX/BREAK/SLIDE/BREAKSLIDE) replace their
-          // predecessor like the game's PlayGameSingleSe; overlapping sounds
-          // (tap success / answer tick) keep the dense-gap tail trim instead.
-          final duration = _channelSounds.contains(sound)
-              ? null
-              : trimDuration;
-          final handle = _engine.playScheduled(
-            source,
-            scheduledAt,
-            duration: duration,
-            volume: _answerVolume,
-            scale: answerPlaybackScale,
+    final engineTime = _engine.getEngineTime();
+    if (engineTime < _startAnchor) {
+      if (answer) {
+        _stopChannel(_answerChannel, fadeOut: false);
+        if (_answerEnabled) {
+          _startChannelAt(
+            _answerChannel,
+            _startAnchor,
+            _pausedPosition,
+            isAnswer: true,
           );
-          if (!_engine.getIsValidVoiceHandle(handle)) continue;
-          // Mark every voice mustTick so SoLoud never stops advancing it if
-          // a dense passage momentarily exceeds the audible voice cap;
-          // otherwise its offset freezes and it leaks forever.
-          _engine.setInaudibleBehavior(handle, true, false);
-          handles.add(handle);
-          if (_channelSounds.contains(sound)) {
-            final previous = _channelHandles[sound];
-            final previousAt = _channelTimes[sound];
-            // Schedule the stop at the new event's start time rather than
-            // calling stop() now: the scheduler runs 500ms ahead of the
-            // playhead, so an immediate stop() would kill the predecessor
-            // before it even starts playing.
-            if (previous != null &&
-                !identical(previous, handle) &&
-                _engine.getIsValidVoiceHandle(previous) &&
-                (previousAt == null || scheduledAt > previousAt)) {
-              _engine.stopScheduled(previous, scheduledAt);
-            }
-            _channelHandles[sound] = handle;
-            _channelTimes[sound] = scheduledAt;
-          }
-        } catch (error) {
-          debugPrint('谱面预览正解音排程失败: $error');
         }
       }
-      if (handles.isNotEmpty) {
-        _scheduledEventIndices.add(index);
-        _answerHandles[index] = handles;
+      if (judge) {
+        _stopChannel(_judgeChannel, fadeOut: false);
+        if (_judgeEnabled) {
+          _startChannelAt(
+            _judgeChannel,
+            _startAnchor,
+            _pausedPosition,
+            isAnswer: false,
+          );
+        }
       }
+      _syncFeedTimer();
+      return;
+    }
+    _rebuildSfxStreamsAt(
+      engineTime,
+      _clock.positionAt(engineTime),
+      rebuildAnswer: answer,
+      rebuildJudge: judge,
+    );
+  }
+
+  void _startActiveSfxStreamsAt(
+    Duration engineStartTime,
+    Duration chartStartPosition,
+  ) {
+    if (_answerEnabled) {
+      _startChannelAt(
+        _answerChannel,
+        engineStartTime,
+        chartStartPosition,
+        isAnswer: true,
+      );
+    }
+    if (_judgeEnabled) {
+      _startChannelAt(
+        _judgeChannel,
+        engineStartTime,
+        chartStartPosition,
+        isAnswer: false,
+      );
+    }
+    _syncFeedTimer();
+  }
+
+  void _rebuildSfxStreamsAt(
+    Duration cutoverEngineTime,
+    Duration chartPosition, {
+    required bool rebuildAnswer,
+    required bool rebuildJudge,
+  }) {
+    if (rebuildAnswer) {
+      _stopChannel(_answerChannel, fadeOut: true, atTime: cutoverEngineTime);
+    }
+    if (rebuildJudge) {
+      _stopChannel(_judgeChannel, fadeOut: true, atTime: cutoverEngineTime);
+    }
+    if (!_audioAvailable ||
+        !_engine.isInitialized ||
+        (_phase != PreviewAudioPhase.playing &&
+            _phase != PreviewAudioPhase.starting)) {
+      _syncFeedTimer();
+      return;
+    }
+    if (rebuildAnswer && _answerEnabled) {
+      _startChannelAt(
+        _answerChannel,
+        cutoverEngineTime,
+        chartPosition,
+        isAnswer: true,
+      );
+    }
+    if (rebuildJudge && _judgeEnabled) {
+      _startChannelAt(
+        _judgeChannel,
+        cutoverEngineTime,
+        chartPosition,
+        isAnswer: false,
+      );
+    }
+    _syncFeedTimer();
+  }
+
+  void _startChannelAt(
+    _SfxStreamChannel channel,
+    Duration engineStartTime,
+    Duration chartStartPosition, {
+    required bool isAnswer,
+  }) {
+    if (!_audioAvailable || !_engine.isInitialized || !answerAvailable) return;
+    final renderer = ChartSfxTrackRenderer(
+      events: _events,
+      touchHoldSpans: isAnswer ? _touchHoldSpans : const [],
+      clips: isAnswer ? _currentAnswerClips() : _currentJudgeClips(),
+      startChartTime: chartStartPosition,
+      speed: _speed,
+      answerOffsetMs: isAnswer ? _answerOffsetMs : _judgeOffsetMs,
+      sampleRate: _sfxSampleRate,
+    );
+    if (renderer.isEmpty) return;
+
+    AudioSource? source;
+    try {
+      source = _engine.setBufferStream(
+        maxBufferSizeDuration: _sfxMaxBufferDuration,
+        bufferingType: BufferingType.released,
+        bufferingTimeNeeds: _sfxBufferingTimeNeeds,
+        sampleRate: _sfxSampleRate,
+        channels: Channels.stereo,
+        format: BufferType.f32le,
+      );
+      channel.renderer = renderer;
+      channel.source = source;
+      channel.renderedFrames = 0;
+
+      // Pre-fill ahead of playScheduled so BufferingType.released starts
+      // immediately without triggering an initial buffering pause.
+      _feedChannel(channel);
+
+      final handle = _engine.playScheduled(
+        source,
+        engineStartTime,
+        volume: isAnswer ? _answerVolume : _judgeVolume,
+        scale: answerPlaybackScale,
+      );
+      if (!_engine.getIsValidVoiceHandle(handle)) {
+        channel.clear();
+        unawaited(_disposeSource(source));
+        return;
+      }
+      _engine.setProtectVoice(handle, true);
+      _engine.setInaudibleBehavior(handle, true, false);
+      channel.handle = handle;
+    } catch (error) {
+      debugPrint('谱面预览流式 SFX 轨启动失败: $error');
+      channel.clear();
+      if (source != null) unawaited(_disposeSource(source));
     }
   }
 
-  Future<void> _cancelAnswerVoices() async {
-    final handles = _answerHandles.values.expand((list) => list).toList();
-    _answerHandles.clear();
-    _scheduledEventIndices.clear();
-    _channelHandles.clear();
-    _channelTimes.clear();
-    await Future.wait(handles.map(_stopHandle));
+  void _syncFeedTimer() {
+    if (_answerChannel.isActive || _judgeChannel.isActive) {
+      _answerTimer ??= Timer.periodic(_sfxFeedInterval, (_) {
+        _feedChannel(_answerChannel);
+        _feedChannel(_judgeChannel);
+      });
+    } else {
+      _cancelAnswerTimer();
+    }
+  }
+
+  void _feedChannel(_SfxStreamChannel channel) {
+    final source = channel.source;
+    final renderer = channel.renderer;
+    if (source == null ||
+        renderer == null ||
+        !_engine.isInitialized ||
+        (_phase != PreviewAudioPhase.playing &&
+            _phase != PreviewAudioPhase.starting)) {
+      return;
+    }
+    try {
+      var bufferedBytes = _engine.getBufferSize(source);
+      final targetBytes =
+          (_sfxTargetBufferedSeconds * _sfxSampleRate * _sfxBytesPerFrame)
+              .round();
+      while (bufferedBytes < targetBytes &&
+          bufferedBytes + _sfxChunkBytes <= _sfxMaxBufferBytes) {
+        renderer.renderF32(
+          channel.renderedFrames,
+          _sfxChunkFrames,
+          _sfxChunkScratch,
+        );
+        _engine.addAudioDataStream(
+          source,
+          _sfxChunkScratch.buffer.asUint8List(0, _sfxChunkBytes),
+        );
+        channel.renderedFrames += _sfxChunkFrames;
+        bufferedBytes += _sfxChunkBytes;
+      }
+    } catch (error) {
+      debugPrint('谱面预览流式 SFX 写入失败: $error');
+    }
+  }
+
+  void _stopAllSfxStreams({required bool fadeOut, Duration? atTime}) {
+    _cancelAnswerTimer();
+    _stopChannel(_answerChannel, fadeOut: fadeOut, atTime: atTime);
+    _stopChannel(_judgeChannel, fadeOut: fadeOut, atTime: atTime);
+  }
+
+  void _stopChannel(
+    _SfxStreamChannel channel, {
+    required bool fadeOut,
+    Duration? atTime,
+  }) {
+    final handle = channel.handle;
+    final source = channel.source;
+    channel.clear();
+
+    if (handle == null || !_engine.isInitialized) {
+      if (source != null) unawaited(_disposeSource(source));
+      return;
+    }
+
+    try {
+      if (_engine.getIsValidVoiceHandle(handle)) {
+        if (fadeOut) {
+          _engine.fadeScheduled(
+            handle,
+            atTime ?? _engine.getEngineTime(),
+            0,
+            _fadeDuration,
+            thenStop: true,
+          );
+          if (source != null) _scheduleRetireDispose(source);
+          return;
+        }
+        unawaited(_stopAndDisposeSfx(handle, source));
+        return;
+      }
+    } catch (error) {
+      debugPrint('谱面预览流式 SFX 停止失败: $error');
+    }
+    if (source != null) unawaited(_disposeSource(source));
+  }
+
+  void _scheduleRetireDispose(AudioSource source) {
+    _retiredSfxSources.add(source);
+    late final Timer timer;
+    timer = Timer(_sfxRetireDisposeDelay, () {
+      _retireTimers.remove(timer);
+      if (_retiredSfxSources.remove(source)) {
+        unawaited(_disposeSource(source));
+      }
+    });
+    _retireTimers.add(timer);
+  }
+
+  Future<void> _stopAndDisposeSfx(
+    SoundHandle handle,
+    AudioSource? source,
+  ) async {
+    await _stopHandle(handle);
+    if (source != null) await _disposeSource(source);
   }
 
   Future<void> _stopHandle(SoundHandle handle) async {
@@ -1055,7 +1373,7 @@ class ChartPreviewAudioController {
   }
 
   void _fallbackToVisualOnly() {
-    _cancelAnswerTimer();
+    _stopAllSfxStreams(fadeOut: false);
     _visualStartPosition = _pausedPosition;
     _visualWatch
       ..reset()
@@ -1064,7 +1382,6 @@ class ChartPreviewAudioController {
     _clockSource = PreviewClockSource.visualOnlyWallClock;
     _audioAvailable = false;
     _phase = PreviewAudioPhase.visualOnly;
-    unawaited(_cancelAnswerVoices());
     _fadeAndStopMusic();
     final clockHandle = _clockHandle;
     _clockHandle = null;
@@ -1077,6 +1394,10 @@ class ChartPreviewAudioController {
     _phase = PreviewAudioPhase.disposed;
     _clockSource = PreviewClockSource.frozen;
     _cancelAnswerTimer();
+    for (final timer in _retireTimers) {
+      timer.cancel();
+    }
+    _retireTimers.clear();
     _webMusicStartTimer?.cancel();
     _webMusicStartTimer = null;
     _visualWatch.stop();
@@ -1093,12 +1414,12 @@ class ChartPreviewAudioController {
       try {
         await MusicPlaybackController.instance.player.stop();
       } catch (_) {}
-    } else if (_engine.isInitialized) {
-      try {
-        _engine.stopAll();
-      } catch (_) {}
+    } else {
       final sources = <AudioSource>{
         if (_musicSource != null) _musicSource!,
+        if (_answerChannel.source != null) _answerChannel.source!,
+        if (_judgeChannel.source != null) _judgeChannel.source!,
+        ..._retiredSfxSources,
         ..._tapSources.values,
         ..._breakSources.values,
         ..._exSources.values,
@@ -1106,31 +1427,48 @@ class ChartPreviewAudioController {
         if (_breakSlideSource != null) _breakSlideSource!,
         if (_answerTickSource != null) _answerTickSource!,
       };
-      for (final source in sources) {
-        await _disposeSource(source);
-      }
-      try {
-        await _engine.deinitAsync();
-      } catch (error) {
-        debugPrint('SoLoud 谱面预览会话关闭失败: $error');
-      }
+      await _runEngineLifecycle(() async {
+        if (!_engine.isInitialized) return;
+        try {
+          _engine.stopAll();
+        } catch (_) {}
+        for (final source in sources) {
+          await _disposeSource(source);
+        }
+        try {
+          await _engine.deinitAsync();
+        } catch (error) {
+          debugPrint('SoLoud 谱面预览会话关闭失败: $error');
+        }
+      });
     }
     await _deviceFailureSubscription?.cancel();
     _deviceFailureSubscription = null;
     _musicSource = null;
+    _answerChannel.clear();
+    _judgeChannel.clear();
+    _retiredSfxSources.clear();
+    _tapClips.clear();
+    _breakClips.clear();
+    _exClips.clear();
+    _slideClips.clear();
+    _breakTapClip = null;
+    _breakSlideClip = null;
+    _breakSlideEndClip = null;
+    _touchClip = null;
+    _hanabiClip = null;
+    _touchHoldRiserClip = null;
+    _answerTickClip = null;
     _tapSources.clear();
     _breakSources.clear();
     _exSources.clear();
     _slideSources.clear();
     _breakSlideSource = null;
     _answerTickSource = null;
-    _channelHandles.clear();
-    _channelTimes.clear();
     _musicHandle = null;
     _clockHandle = null;
-    _answerHandles.clear();
-    _scheduledEventIndices.clear();
     _events = const [];
+    _touchHoldSpans = const [];
     _clock.clear();
     _musicLength = Duration.zero;
     _webMusicUrl = null;
@@ -1155,4 +1493,20 @@ class ChartPreviewAudioController {
 
   static double _clampVolume(double volume) =>
       (volume.isFinite ? volume : 0).clamp(0.0, 1.0).toDouble();
+}
+
+class _SfxStreamChannel {
+  ChartSfxTrackRenderer? renderer;
+  AudioSource? source;
+  SoundHandle? handle;
+  int renderedFrames = 0;
+
+  bool get isActive => source != null && renderer != null;
+
+  void clear() {
+    renderer = null;
+    source = null;
+    handle = null;
+    renderedFrames = 0;
+  }
 }

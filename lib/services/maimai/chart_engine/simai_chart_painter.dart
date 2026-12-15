@@ -98,6 +98,10 @@ class SimaiChartHudPainter extends CustomPainter {
   final bool isPlaying;
   final double playbackSpeed;
 
+  final _HudTextCache _bpmCache = _HudTextCache();
+  final _HudTextCache _beatCache = _HudTextCache();
+  final _HudTextCache _comboCache = _HudTextCache();
+
   SimaiChartHudPainter({
     required this.chart,
     required this.position,
@@ -116,38 +120,31 @@ class SimaiChartHudPainter extends CustomPainter {
     final gap = math.max(2.0, 4 * scale);
 
     void drawText(
+      _HudTextCache cache,
       String value,
       Offset offset, {
       required double fontSize,
       required Color color,
       required TextAlign align,
       bool bold = true,
-      bool bottom = false,
     }) {
-      TextPainter makePainter(Color textColor) => TextPainter(
-        text: TextSpan(
-          text: value,
-          style: TextStyle(
-            color: textColor,
-            fontSize: fontSize,
-            fontWeight: bold ? FontWeight.bold : FontWeight.normal,
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-        textAlign: align,
-      )..layout();
-      final painter = makePainter(color);
+      final painter = cache.layout(
+        value: value,
+        fontSize: fontSize,
+        color: color,
+        align: align,
+        bold: bold,
+        shadowOffset: scale * 2,
+      );
       final x = align == TextAlign.right
           ? offset.dx - painter.width
           : offset.dx;
-      final y = bottom ? offset.dy - painter.height : offset.dy;
-      final shadowPainter = makePainter(Colors.black.withValues(alpha: 0.75));
-      shadowPainter.paint(canvas, Offset(x + scale * 2, y + scale * 2));
-      painter.paint(canvas, Offset(x, y));
+      painter.paint(canvas, Offset(x, offset.dy));
     }
 
     final currentBpm = chart.bpmAt(now);
     drawText(
+      _bpmCache,
       'BPM: ${currentBpm.floor()}',
       Offset(padding, padding),
       fontSize: large,
@@ -163,6 +160,7 @@ class SimaiChartHudPainter extends CustomPainter {
         .toString()
         .padLeft(2, '0');
     drawText(
+      _beatCache,
       '$measure:$beatNumber.$fraction [1/${chart.divisorAt(now).round()}]',
       Offset(padding, padding + large + gap),
       fontSize: small,
@@ -170,6 +168,7 @@ class SimaiChartHudPainter extends CustomPainter {
       align: TextAlign.left,
     );
     drawText(
+      _comboCache,
       '连击: ${chart.completedNoteCountAt(now)} / ${chart.noteCount}',
       Offset(size.width - padding, padding),
       fontSize: large,
@@ -206,6 +205,62 @@ class SimaiChartHudPainter extends CustomPainter {
       oldDelegate.chart != chart ||
       oldDelegate.isPlaying != isPlaying ||
       oldDelegate.playbackSpeed != playbackSpeed;
+}
+
+class _HudTextCache {
+  String? _value;
+  double? _fontSize;
+  Color? _color;
+  TextAlign? _align;
+  bool? _bold;
+  double? _shadowOffset;
+  TextPainter? _painter;
+
+  TextPainter layout({
+    required String value,
+    required double fontSize,
+    required Color color,
+    required TextAlign align,
+    required bool bold,
+    required double shadowOffset,
+  }) {
+    final existing = _painter;
+    if (existing != null &&
+        _value == value &&
+        _fontSize == fontSize &&
+        _color == color &&
+        _align == align &&
+        _bold == bold &&
+        _shadowOffset == shadowOffset) {
+      return existing;
+    }
+    _value = value;
+    _fontSize = fontSize;
+    _color = color;
+    _align = align;
+    _bold = bold;
+    _shadowOffset = shadowOffset;
+    final painter = TextPainter(
+      text: TextSpan(
+        text: value,
+        style: TextStyle(
+          color: color,
+          fontSize: fontSize,
+          fontWeight: bold ? FontWeight.bold : FontWeight.normal,
+          shadows: [
+            Shadow(
+              color: const Color(0xBF000000),
+              offset: Offset(shadowOffset, shadowOffset),
+            ),
+          ],
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      textAlign: align,
+    )..layout();
+    _painter = painter;
+    return painter;
+  }
 }
 
 class _SlideArcLutPoint {
@@ -290,43 +345,41 @@ class _StarPathGeometry {
   );
 }
 
-class _TouchGeometry {
+class _TouchTemplate {
   final List<Path> outerPieces;
   final List<Path> innerPieces;
   final List<Path> outlinePieces;
-  final Path shadowPath;
-  final List<Offset> centers;
-  final List<Offset> tips;
-  final List<Offset> lefts;
-  final List<Offset> rights;
+  final List<Offset> localTips;
+  final List<Offset> localLefts;
+  final List<Offset> localRights;
+  final double cornerRadius;
 
-  const _TouchGeometry(
+  const _TouchTemplate(
     this.outerPieces,
     this.innerPieces,
     this.outlinePieces,
-    this.shadowPath,
-    this.centers,
-    this.tips,
-    this.lefts,
-    this.rights,
+    this.localTips,
+    this.localLefts,
+    this.localRights,
+    this.cornerRadius,
   );
 }
 
 class _TouchPaints {
-  final Paint shadow;
   final Paint black;
   final Paint white;
-  final List<Paint> fills;
+  final Paint? solidFill;
+  final List<Paint>? holdFills;
   final Paint innerFill;
   final Paint centerBlack;
   final Paint centerFill;
   final Paint centerWhite;
 
   const _TouchPaints(
-    this.shadow,
     this.black,
     this.white,
-    this.fills,
+    this.solidFill,
+    this.holdFills,
     this.innerFill,
     this.centerBlack,
     this.centerFill,
@@ -357,15 +410,23 @@ class SimaiChartRenderCache {
       {};
   final Map<SimaiChartNote, List<int>> _slidePathIndexesCache = {};
   final Map<List<SimaiSlideSegment>, _SlidePathMetrics> _slideMetricsCache = {};
+  final Map<
+    List<SimaiSlideSegment>,
+    ({
+      List<double> distances,
+      List<double> angles,
+      double total,
+      Offset center,
+      double radius,
+      String mirrorMode,
+    })
+  >
+  _slideTangentCache = {};
   final Map<(int, Color, Color), List<(Path, Paint)>> _tapSectorCache = {};
   final Map<bool, Path> _tapExRingCache = {};
-  final Map<(bool, double), _TouchGeometry> _touchGeometryCache = {};
-  final Map<
-    (bool, double, Color, Color, Color?, double, double, bool),
-    _TouchPaints
-  >
-  _touchPaintCache = {};
-  double? _touchGeometryRadius;
+  final Map<(bool, double), _TouchTemplate> _touchTemplateCache = {};
+  final Map<int, Path> _touchHitSparklePaths = {};
+  final Map<(int, int), Paint> _touchHitSparklePaints = {};
   final Map<
     SimaiSlideSegment,
     ({(Offset, double, int, bool, bool) key, List<Path> paths})
@@ -417,6 +478,7 @@ class SimaiChartRenderCache {
     _slideLutCache.clear();
     _slideChainCache.clear();
     _slideMetricsCache.clear();
+    _slideTangentCache.clear();
     _slideBatchCache.clear();
   }
 
@@ -424,8 +486,7 @@ class SimaiChartRenderCache {
     _clearMirrorScopedCaches();
     _slidePathsCache.clear();
     _slidePathIndexesCache.clear();
-    _touchGeometryCache.clear();
-    _touchPaintCache.clear();
+    _touchTemplateCache.clear();
     _hitEventsCache = null;
     _hitEventTimesCache = null;
     _touchHoldReleaseCache = null;
@@ -451,7 +512,8 @@ class SimaiChartRenderCache {
     _clearChartScopedCaches();
     _tapSectorCache.clear();
     _tapExRingCache.clear();
-    _touchGeometryRadius = null;
+    _touchHitSparklePaths.clear();
+    _touchHitSparklePaints.clear();
     _slideArrowGeometryCache = null;
     _starPathGeometryCache = null;
     _highlightExStarPathGeometryCache = null;
@@ -500,12 +562,8 @@ class SimaiChartPainter extends CustomPainter {
   Map<(int, Color, Color), List<(Path, Paint)>> get _tapSectorCache =>
       _cache._tapSectorCache;
   Map<bool, Path> get _tapExRingCache => _cache._tapExRingCache;
-  Map<(bool, double), _TouchGeometry> get _touchGeometryCache =>
-      _cache._touchGeometryCache;
-  Map<(bool, double, Color, Color, Color?, double, double, bool), _TouchPaints>
-  get _touchPaintCache => _cache._touchPaintCache;
-  double? get _touchGeometryRadius => _cache._touchGeometryRadius;
-  set _touchGeometryRadius(double? value) => _cache._touchGeometryRadius = value;
+  Map<(bool, double), _TouchTemplate> get _touchTemplateCache =>
+      _cache._touchTemplateCache;
   Map<
     SimaiSlideSegment,
     ({(Offset, double, int, bool, bool) key, List<Path> paths})
@@ -618,11 +676,6 @@ class SimaiChartPainter extends CustomPainter {
     // engine's 300-unit design constants.
     final radius = math.min(size.width, size.height) * 0.45;
     final now = position.value;
-    // Touch geometry and paints are only useful within the current frame. The
-    // progress value changes continuously, so retaining every value would
-    // otherwise grow these caches for the whole preview session.
-    _touchGeometryCache.clear();
-    _touchPaintCache.clear();
     final lookAhead = _lookAheadTime();
     final endTime = now + lookAhead;
     final end = _upperBound(chart.notes, endTime);
@@ -725,37 +778,6 @@ class SimaiChartPainter extends CustomPainter {
         note.isSimultaneous,
       );
     }
-    // A Touch shadow is a very faint, blurred shape.  Rendering one
-    // mask-filtered draw per Touch needlessly makes the GPU blur the same
-    // layer many times during dense sections.  Batch shadows by opacity and
-    // keep the individual flower draws below unchanged.
-    {
-      final touchShadowBatches = <int, Path>{};
-      for (
-        var index = touchWindow.end - 1;
-        index >= touchWindow.start;
-        index--
-      ) {
-        _addTouchShadow(
-          touchShadowBatches,
-          center,
-          radius,
-          touchNotes[index],
-          now,
-        );
-      }
-      final shadowBlur = radius * (8 / 300);
-      if (shadowBlur >= 0.5) {
-        for (final entry in touchShadowBatches.entries) {
-          canvas.drawPath(
-            entry.value,
-            Paint()
-              ..color = Colors.black.withValues(alpha: 0.005 * entry.key / 1000)
-              ..maskFilter = MaskFilter.blur(BlurStyle.normal, shadowBlur),
-          );
-        }
-      }
-    }
     for (var index = touchWindow.end - 1; index >= touchWindow.start; index--) {
       _drawNote(
         canvas,
@@ -763,7 +785,6 @@ class SimaiChartPainter extends CustomPainter {
         radius,
         touchNotes[index],
         now,
-        drawTouchShadow: false,
       );
     }
     _drawHitEffects(canvas, center, radius, now, start, endTime);
@@ -925,8 +946,8 @@ class SimaiChartPainter extends CustomPainter {
     if (effectStart >= currentEnd) return;
     final latestButtonHit = <int, double>{};
 
-    // 同一按钮后到的命中特效会让先前特效退场，先建立每个按钮的最新时间。
-    for (var index = 0; index < currentEnd; index++) {
+    // 同一按钮后到的命中特效会让先前特效退场，只扫描活跃特效窗口即可。
+    for (var index = effectStart; index < currentEnd; index++) {
       final event = hitEvents[index];
       // 未来的事件不能提前盖掉当前正在播放的特效。LXNS 只会用已经
       // 判定的 note 更新 lastHitTimingByPos。
@@ -1435,63 +1456,82 @@ class SimaiChartPainter extends CustomPainter {
     canvas.save();
     canvas.translate(point.dx, point.dy);
     canvas.rotate(rotation);
-    final color = const Color(0xFFFFFF00);
+    const color = Color(0xFFFFFF00);
     if (frame == 3) {
+      final path = _cache._touchHitSparklePaths.putIfAbsent(
+        3,
+        () => _touchHitSparklePath(1.0, 0.2),
+      );
+      final outerScale = outerRadius * 1.08;
+      canvas.save();
+      canvas.scale(outerScale);
       canvas.drawPath(
-        _touchHitSparklePath(outerRadius * 1.08, outerRadius * 0.216),
+        path,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = math.max(1, outerRadius * 0.13)
+          ..strokeWidth = math.max(1, outerRadius * 0.13) / outerScale
           ..strokeCap = StrokeCap.round
           ..strokeJoin = StrokeJoin.round
           ..color = color.withValues(alpha: alpha * 0.22),
       );
+      canvas.restore();
+      canvas.save();
+      canvas.scale(outerRadius);
       canvas.drawPath(
-        _touchHitSparklePath(outerRadius, outerRadius * 0.2),
+        path,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = math.max(0.8, outerRadius * 0.055)
+          ..strokeWidth = math.max(0.8, outerRadius * 0.055) / outerRadius
           ..strokeCap = StrokeCap.round
           ..strokeJoin = StrokeJoin.round
           ..color = const Color(0xFFFFFFF0).withValues(alpha: alpha * 0.88),
       );
+      canvas.restore();
     } else {
       final frameAlpha = frame == 2 ? alpha * 0.94 : alpha;
-      final stops = frame == 0
-          ? const [0.0, 0.34, 0.72, 1.0]
-          : const [0.0, 0.35, 0.82, 1.0];
-      final colors = frame == 0
-          ? [
-              color.withValues(alpha: frameAlpha * 0.03),
-              color.withValues(alpha: frameAlpha * 0.14),
-              color.withValues(alpha: frameAlpha * 0.82),
-              color.withValues(alpha: 0),
-            ]
-          : [
-              const Color(0xFFFFFFF0).withValues(alpha: frameAlpha * 0.95),
-              color.withValues(alpha: frameAlpha * 0.95),
-              color.withValues(alpha: frameAlpha * 0.72),
-              color.withValues(alpha: 0),
-            ];
       final tipRadius =
           outerRadius *
           (frame == 0
               ? 1.08
               : frame == 2
               ? 0.94
-              : 1);
-      final waistRadius =
-          outerRadius *
-          (frame == 0
-              ? 0.23
-              : frame == 2
-              ? 0.19
-              : 0.23);
-      canvas.drawPath(
-        _touchHitSparklePath(tipRadius, waistRadius),
-        Paint()
-          ..shader = ui.Gradient.radial(Offset.zero, tipRadius, colors, stops),
+              : 1.0);
+      final waistRatio = frame == 0
+          ? 0.23 / 1.08
+          : frame == 2
+          ? 0.19 / 0.94
+          : 0.23;
+      final unitPath = _cache._touchHitSparklePaths.putIfAbsent(
+        frame,
+        () => _touchHitSparklePath(1.0, waistRatio),
       );
+      final alphaBucket = (frameAlpha * 50).round().clamp(0, 50);
+      final paint = _cache._touchHitSparklePaints.putIfAbsent((
+        frame,
+        alphaBucket,
+      ), () {
+        final qAlpha = alphaBucket / 50.0;
+        final stops = frame == 0
+            ? const [0.0, 0.34, 0.72, 1.0]
+            : const [0.0, 0.35, 0.82, 1.0];
+        final colors = frame == 0
+            ? [
+                color.withValues(alpha: qAlpha * 0.03),
+                color.withValues(alpha: qAlpha * 0.14),
+                color.withValues(alpha: qAlpha * 0.82),
+                color.withValues(alpha: 0),
+              ]
+            : [
+                const Color(0xFFFFFFF0).withValues(alpha: qAlpha * 0.95),
+                color.withValues(alpha: qAlpha * 0.95),
+                color.withValues(alpha: qAlpha * 0.72),
+                color.withValues(alpha: 0),
+              ];
+        return Paint()
+          ..shader = ui.Gradient.radial(Offset.zero, 1.0, colors, stops);
+      });
+      canvas.scale(tipRadius);
+      canvas.drawPath(unitPath, paint);
     }
     canvas.restore();
   }
@@ -1949,19 +1989,11 @@ class SimaiChartPainter extends CustomPainter {
     Offset center,
     double radius,
     SimaiChartNote note,
-    double now, {
-    bool drawTouchShadow = true,
-  }) {
+    double now,
+  ) {
     if (note.kind == SimaiNoteKind.touch ||
         note.kind == SimaiNoteKind.touchHold) {
-      _drawTouch(
-        canvas,
-        center,
-        radius,
-        note,
-        now,
-        drawShadow: drawTouchShadow,
-      );
+      _drawTouch(canvas, center, radius, note, now);
       return;
     }
     final lane = note.lane;
@@ -3071,9 +3103,8 @@ class SimaiChartPainter extends CustomPainter {
     Offset center,
     double radius,
     SimaiChartNote note,
-    double now, {
-    bool drawShadow = true,
-  }) {
+    double now,
+  ) {
     final until = note.time - now;
     final active = note.kind == SimaiNoteKind.touchHold && now > note.time;
     final approach = _approachTime(note) * 0.9;
@@ -3104,18 +3135,17 @@ class SimaiChartPainter extends CustomPainter {
         : (const Color(0xFF00FFFF), const Color(0xFF0080FF));
     final ddrColor = _ddrColor(note.timing);
     final strokeWidth = radius * (2 / 300);
-    final geometry = _touchGeometryFor(
+    final template = _touchTemplateFor(
       radius: radius,
-      progress: progress,
       isHold: isHold,
-      openDistance: openDistance,
       closedDistance: closedDistance,
     );
+    final progress4 = progress * progress * progress * progress;
+    final petalDistance =
+        openDistance - (openDistance - closedDistance) * progress4;
     final combinedAlpha = (alpha * petalAlpha).clamp(0.0, 1.0);
     final paints = _touchPaintsFor(
-      radius: radius,
-      progress: progress,
-      geometry: geometry,
+      strokeWidth: strokeWidth,
       isHold: isHold,
       normalStart: normalColors.$1,
       normalEnd: normalColors.$2,
@@ -3128,7 +3158,7 @@ class SimaiChartPainter extends CustomPainter {
     if (active && note.duration > 0) {
       final elapsed = -until;
       final holdProgress = (elapsed / note.duration).clamp(0.0, 1.0);
-      final progressScale = 1.35;
+      const progressScale = 1.35;
       final progressBandPad = strokeWidth;
       final progressRadius =
           closedDistance * progressScale * 1.8 + progressBandPad;
@@ -3177,9 +3207,10 @@ class SimaiChartPainter extends CustomPainter {
         )
         ..close();
       canvas.clipPath(progressWedge);
-      for (var i = 0; i < geometry.tips.length; i++) {
-        Offset scaleOut(Offset value) {
-          final vector = value * progressScale;
+      for (var i = 0; i < template.localTips.length; i++) {
+        final petalCenter = _touchPetalOffsets(isHold, i) * petalDistance;
+        Offset scaleOut(Offset localValue) {
+          final vector = (petalCenter + localValue) * progressScale;
           final length = vector.distance;
           if (length == 0) return point;
           return point + vector * ((length + progressBandPad) / length);
@@ -3187,9 +3218,9 @@ class SimaiChartPainter extends CustomPainter {
 
         // LXNS 的 Touch Hold 进度层使用尖角三角形；圆角只属于上层
         // 的花瓣本体。
-        final tip = scaleOut(geometry.tips[i]);
-        final left = scaleOut(geometry.lefts[i]);
-        final right = scaleOut(geometry.rights[i]);
+        final tip = scaleOut(template.localTips[i]);
+        final left = scaleOut(template.localLefts[i]);
+        final right = scaleOut(template.localRights[i]);
         final path = Path()
           ..moveTo(tip.dx, tip.dy)
           ..lineTo(left.dx, left.dy)
@@ -3199,91 +3230,56 @@ class SimaiChartPainter extends CustomPainter {
       }
       canvas.restore();
     }
-    // The cached sprite is expressed around the touch center. Translating the
-    // canvas keeps the exact geometry while avoiding rebuilding eight rounded
-    // paths for every touch on every frame.
+    // 复用按 (isHold, radius) 预构造的 4 片花瓣局部 Path，每帧零 Path 分配，
+    // 且保持每片花瓣独立绘制与精确渐变方向。
     canvas.translate(point.dx, point.dy);
-    // LXNS's sprite renderer keeps the four petals independent. Do not merge
-    // the petals into one multi-contour Path: some Android Skia backends can
-    // drop the right-facing contour when it is filled or stroked with a
-    // shader. Each petal's two outline contours can still share one stroke
-    // operation; fills remain separate so their gradient/inner-hole behavior
-    // stays unchanged.
-    final shadowBlur = radius * (8 / 300);
-    if (drawShadow && shadowBlur >= 0.5) {
+    final normalGradientStart = normalColors.$1.withValues(alpha: combinedAlpha);
+    final normalGradientEnd = normalColors.$2.withValues(alpha: combinedAlpha);
+
+    for (var i = 0; i < 4; i++) {
+      final petalCenter = _touchPetalOffsets(isHold, i) * petalDistance;
       canvas.save();
-      canvas.translate(radius * (2 / 300), radius * (2 / 300));
-      canvas.drawPath(geometry.shadowPath, paints.shadow);
+      canvas.translate(petalCenter.dx, petalCenter.dy);
+      canvas.drawPath(template.outlinePieces[i], paints.black);
       canvas.restore();
     }
 
-    for (final outlinePath in geometry.outlinePieces) {
-      canvas.drawPath(outlinePath, paints.black);
-    }
-
-    for (var i = 0; i < geometry.outerPieces.length; i++) {
-      canvas.drawPath(geometry.outerPieces[i], paints.fills[i]);
-      if (i < geometry.innerPieces.length) {
-        canvas.drawPath(geometry.innerPieces[i], paints.innerFill);
+    for (var i = 0; i < 4; i++) {
+      final petalCenter = _touchPetalOffsets(isHold, i) * petalDistance;
+      canvas.save();
+      canvas.translate(petalCenter.dx, petalCenter.dy);
+      final Paint fillPaint;
+      if (paints.solidFill != null) {
+        fillPaint = paints.solidFill!;
+      } else if (paints.holdFills != null) {
+        fillPaint = paints.holdFills![i];
+      } else {
+        fillPaint = Paint()
+          ..shader = ui.Gradient.linear(
+            -petalCenter,
+            template.localTips[i],
+            <Color>[normalGradientStart, normalGradientEnd],
+          );
       }
+      canvas.drawPath(template.outerPieces[i], fillPaint);
+      if (i < template.innerPieces.length) {
+        canvas.drawPath(template.innerPieces[i], paints.innerFill);
+      }
+      canvas.restore();
     }
 
-    for (final outlinePath in geometry.outlinePieces) {
-      canvas.drawPath(outlinePath, paints.white);
+    for (var i = 0; i < 4; i++) {
+      final petalCenter = _touchPetalOffsets(isHold, i) * petalDistance;
+      canvas.save();
+      canvas.translate(petalCenter.dx, petalCenter.dy);
+      canvas.drawPath(template.outlinePieces[i], paints.white);
+      canvas.restore();
     }
     final centerRadius = radius * (1 / 37.5) * 0.8;
     canvas.drawCircle(Offset.zero, centerRadius, paints.centerBlack);
     canvas.drawCircle(Offset.zero, centerRadius, paints.centerFill);
     canvas.drawCircle(Offset.zero, centerRadius, paints.centerWhite);
     canvas.restore();
-  }
-
-  void _addTouchShadow(
-    Map<int, Path> batches,
-    Offset center,
-    double radius,
-    SimaiChartNote note,
-    double now,
-  ) {
-    final until = note.time - now;
-    final approach = _approachTime(note) * 0.9;
-    final tailWindow = _touchTailWindow;
-    final visibilityWindow = note.kind == SimaiNoteKind.touchHold
-        ? note.duration + tailWindow
-        : tailWindow;
-    if (until > approach || until < -visibilityWindow) return;
-
-    var alpha = 1.0;
-    if (until > approach * 0.95) {
-      alpha = 1 - (until - approach * 0.95) / (approach * 0.05);
-    }
-    var petalAlpha = 1.0;
-    if (until > 0 && until < approach) {
-      final remaining = approach - until;
-      final petalFade = math.min(0.15 * _animationTimeScale, approach * 0.5);
-      if (petalFade > 0 && remaining < petalFade) {
-        petalAlpha = remaining / petalFade;
-      }
-    }
-    final combinedAlpha = (alpha * petalAlpha).clamp(0.0, 1.0);
-    if (combinedAlpha <= 0) return;
-    final progress = (1 - until / approach).clamp(0.0, 1.0);
-    final point = _touchPoint(note.touchPosition ?? 'C', center, radius);
-    final openDistance = radius * (1 / 6.25) * 1.1;
-    final closedDistance = radius * (1 / 12.5) * 1.3;
-    final geometry = _touchGeometryFor(
-      radius: radius,
-      progress: progress,
-      isHold: note.kind == SimaiNoteKind.touchHold,
-      openDistance: openDistance,
-      closedDistance: closedDistance,
-    );
-    final key = (combinedAlpha * 1000).round().clamp(0, 1000);
-    final path = batches.putIfAbsent(key, Path.new);
-    path.addPath(
-      geometry.shadowPath,
-      point + Offset(radius * (2 / 300), radius * (2 / 300)),
-    );
   }
 
   static const _touchHoldColors = <Color>[
@@ -3293,10 +3289,45 @@ class SimaiChartPainter extends CustomPainter {
     Color(0xFF3498DB),
   ];
 
+  static final List<Offset> _touchNormalPetalUnit = <Offset>[
+    for (var i = 0; i < 4; i++)
+      Offset(
+        math.cos(
+          <double>[
+                -math.pi / 4,
+                math.pi / 4,
+                3 * math.pi / 4,
+                -3 * math.pi / 4,
+              ][i] -
+              math.pi / 4,
+        ),
+        math.sin(
+          <double>[
+                -math.pi / 4,
+                math.pi / 4,
+                3 * math.pi / 4,
+                -3 * math.pi / 4,
+              ][i] -
+              math.pi / 4,
+        ),
+      ),
+  ];
+
+  static final List<Offset> _touchHoldPetalUnit = <Offset>[
+    for (final angle in <double>[
+      -math.pi / 4,
+      math.pi / 4,
+      3 * math.pi / 4,
+      -3 * math.pi / 4,
+    ])
+      Offset(math.cos(angle), math.sin(angle)),
+  ];
+
+  Offset _touchPetalOffsets(bool isHold, int index) =>
+      isHold ? _touchHoldPetalUnit[index] : _touchNormalPetalUnit[index];
+
   _TouchPaints _touchPaintsFor({
-    required double radius,
-    required double progress,
-    required _TouchGeometry geometry,
+    required double strokeWidth,
     required bool isHold,
     required Color normalStart,
     required Color normalEnd,
@@ -3305,28 +3336,6 @@ class SimaiChartPainter extends CustomPainter {
     required double alpha,
     required bool isSimultaneous,
   }) {
-    final key = (
-      isHold,
-      progress,
-      normalStart,
-      normalEnd,
-      ddrColor,
-      combinedAlpha,
-      alpha,
-      isSimultaneous,
-    );
-    final cached = _touchPaintCache[key];
-    if (cached != null) return cached;
-
-    final strokeWidth = radius * (2 / 300);
-    final shadow = Paint()
-      // Canvas 阴影颜色 alpha=0.5，且透明填充 alpha=0.01；
-      // 实际阴影 alpha 为两者乘积。
-      ..color = Colors.black.withValues(alpha: 0.005 * combinedAlpha);
-    final shadowBlur = radius * (8 / 300);
-    if (shadowBlur >= 0.5) {
-      shadow.maskFilter = MaskFilter.blur(BlurStyle.normal, shadowBlur);
-    }
     final black = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = strokeWidth * 3
@@ -3335,23 +3344,15 @@ class SimaiChartPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = strokeWidth
       ..color = Colors.white.withValues(alpha: combinedAlpha);
-    final fills = <Paint>[];
-    for (var i = 0; i < geometry.outerPieces.length; i++) {
-      final fill = Paint();
-      if (ddrColor != null) {
-        fill.color = ddrColor.withValues(alpha: combinedAlpha);
-      } else if (isHold) {
-        fill.color = _touchHoldColors[i].withValues(alpha: combinedAlpha);
-      } else {
-        // The canvas is already translated to the touch centre.  LXNS bakes
-        // each petal's gradient in the local sprite coordinate system, from
-        // the sprite origin to the petal tip (not from the petal centre).
-        fill.shader = ui.Gradient.linear(Offset.zero, geometry.tips[i], <Color>[
-          normalStart.withValues(alpha: combinedAlpha),
-          normalEnd.withValues(alpha: combinedAlpha),
-        ]);
-      }
-      fills.add(fill);
+    Paint? solidFill;
+    List<Paint>? holdFills;
+    if (ddrColor != null) {
+      solidFill = Paint()..color = ddrColor.withValues(alpha: combinedAlpha);
+    } else if (isHold) {
+      holdFills = [
+        for (var i = 0; i < 4; i++)
+          Paint()..color = _touchHoldColors[i].withValues(alpha: combinedAlpha),
+      ];
     }
     final innerFill = Paint()
       ..color = Colors.black.withValues(alpha: combinedAlpha);
@@ -3367,77 +3368,54 @@ class SimaiChartPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = strokeWidth
       ..color = Colors.white.withValues(alpha: alpha);
-    final paints = _TouchPaints(
-      shadow,
+    return _TouchPaints(
       black,
       white,
-      fills,
+      solidFill,
+      holdFills,
       innerFill,
       centerBlack,
       centerFill,
       centerWhite,
     );
-    _touchPaintCache[key] = paints;
-    return paints;
   }
 
-  _TouchGeometry _touchGeometryFor({
+  _TouchTemplate _touchTemplateFor({
     required double radius,
-    required double progress,
     required bool isHold,
-    required double openDistance,
     required double closedDistance,
   }) {
-    if (_touchGeometryRadius != radius) {
-      _touchGeometryRadius = radius;
-      _touchGeometryCache.clear();
-    }
-    final key = (isHold, progress);
-    final cached = _touchGeometryCache[key];
+    final key = (isHold, radius);
+    final cached = _touchTemplateCache[key];
     if (cached != null) return cached;
 
-    final progress4 = progress * progress * progress * progress;
-    final petalDistance =
-        openDistance - (openDistance - closedDistance) * progress4;
     final outerPieces = <Path>[];
     final innerPieces = <Path>[];
     final outlinePieces = <Path>[];
-    final shadowPath = Path();
-    final centers = <Offset>[];
-    final tips = <Offset>[];
-    final lefts = <Offset>[];
-    final rights = <Offset>[];
+    final localTips = <Offset>[];
+    final localLefts = <Offset>[];
+    final localRights = <Offset>[];
     const petalAngles = <double>[
       -math.pi / 4,
       math.pi / 4,
       3 * math.pi / 4,
       -3 * math.pi / 4,
     ];
+    final cornerRadius = radius * (8 / 300);
 
     for (var i = 0; i < 4; i++) {
       final angle = petalAngles[i] + (isHold ? 0 : -math.pi / 4);
-      final petalCenter =
-          Offset(math.cos(angle), math.sin(angle)) * petalDistance;
       final tip =
-          petalCenter +
           Offset(math.cos(angle + math.pi), math.sin(angle + math.pi)) *
-              closedDistance;
+          closedDistance;
       final left =
-          petalCenter +
           Offset(math.cos(angle + math.pi / 2), math.sin(angle + math.pi / 2)) *
-              closedDistance;
+          closedDistance;
       final right =
-          petalCenter +
           Offset(math.cos(angle - math.pi / 2), math.sin(angle - math.pi / 2)) *
-              closedDistance;
-      final outerPath = _roundedTrianglePath(
-        tip,
-        left,
-        right,
-        radius * (8 / 300),
-      );
+          closedDistance;
+      final outerPath = _roundedTrianglePath(tip, left, right, cornerRadius);
       outerPieces.add(outerPath);
-      shadowPath.addPath(outerPath, Offset.zero);
       final outlinePath = Path()..addPath(outerPath, Offset.zero);
       if (!isHold) {
         final triangleCenter = (tip + left + right) / 3;
@@ -3445,29 +3423,27 @@ class SimaiChartPainter extends CustomPainter {
           triangleCenter + (tip - triangleCenter) * 0.4,
           triangleCenter + (right - triangleCenter) * 0.4,
           triangleCenter + (left - triangleCenter) * 0.4,
-          radius * (8 / 300) * 0.4,
+          cornerRadius * 0.4,
         );
         innerPieces.add(innerPath);
         outlinePath.addPath(innerPath, Offset.zero);
       }
       outlinePieces.add(outlinePath);
-      centers.add(petalCenter);
-      tips.add(tip);
-      lefts.add(left);
-      rights.add(right);
+      localTips.add(tip);
+      localLefts.add(left);
+      localRights.add(right);
     }
-    final geometry = _TouchGeometry(
+    final template = _TouchTemplate(
       outerPieces,
       innerPieces,
       outlinePieces,
-      shadowPath,
-      centers,
-      tips,
-      lefts,
-      rights,
+      localTips,
+      localLefts,
+      localRights,
+      cornerRadius,
     );
-    _touchGeometryCache[key] = geometry;
-    return geometry;
+    _touchTemplateCache[key] = template;
+    return template;
   }
 
   Path _roundedTrianglePath(
@@ -3858,16 +3834,16 @@ class SimaiChartPainter extends CustomPainter {
     // as the single source for slide motion prevents the star and track from
     // disagreeing at curves and segment junctions.
     const samples = 64;
+    final pathPoints = _slidePathPoints(segment, center, radius);
     final points = <_SlideArcLutPoint>[];
-    var previous = _slidePointOnSegmentParameter(segment, 0, center, radius);
+    var previous = _slidePointAlongPathPoints(pathPoints, 0, center);
     var distance = 0.0;
     points.add(_SlideArcLutPoint(previous, distance));
     for (var index = 1; index <= samples; index++) {
-      final current = _slidePointOnSegmentParameter(
-        segment,
+      final current = _slidePointAlongPathPoints(
+        pathPoints,
         index / samples,
         center,
-        radius,
       );
       distance += (current - previous).distance;
       points.add(_SlideArcLutPoint(current, distance));
@@ -3878,13 +3854,11 @@ class SimaiChartPainter extends CustomPainter {
     return lut;
   }
 
-  Offset _slidePointOnSegmentParameter(
-    SimaiSlideSegment segment,
+  Offset _slidePointAlongPathPoints(
+    List<Offset> points,
     double progress,
     Offset center,
-    double radius,
   ) {
-    final points = _slidePathPoints(segment, center, radius);
     if (points.isEmpty) return center;
     if (points.length == 1) return points.first;
     final scaled = progress.clamp(0.0, 1.0) * (points.length - 1);
@@ -3949,35 +3923,57 @@ class SimaiChartPainter extends CustomPainter {
     List<SimaiSlideSegment>? segments,
   ]) {
     final pathSegments = segments ?? note.slideSegments;
-    final distances = <double>[];
-    final angles = <double>[];
-    var total = 0.0;
-    for (final segment in pathSegments) {
-      Offset? previousPoint;
-      final anchors = _slideTangentAnchors(segment, center, radius);
-      for (final anchor in anchors) {
-        if (previousPoint != null) {
-          total += (anchor.point - previousPoint).distance;
+    var cached = _cache._slideTangentCache[pathSegments];
+    if (cached == null ||
+        cached.center != center ||
+        cached.radius != radius ||
+        cached.mirrorMode != mirrorMode) {
+      final distances = <double>[];
+      final angles = <double>[];
+      var total = 0.0;
+      for (final segment in pathSegments) {
+        Offset? previousPoint;
+        final anchors = _slideTangentAnchors(segment, center, radius);
+        for (final anchor in anchors) {
+          if (previousPoint != null) {
+            total += (anchor.point - previousPoint).distance;
+          }
+          distances.add(total);
+          angles.add(anchor.angle);
+          previousPoint = anchor.point;
         }
-        distances.add(total);
-        angles.add(anchor.angle);
-        previousPoint = anchor.point;
       }
+      cached = (
+        distances: distances,
+        angles: angles,
+        total: total,
+        center: center,
+        radius: radius,
+        mirrorMode: mirrorMode,
+      );
+      _cache._slideTangentCache[pathSegments] = cached;
     }
+    final angles = cached.angles;
+    final distances = cached.distances;
     // LXNS 对没有合法 bar chain 的退化/非法段不推导直线切线，保持
     // 0 弧度兜底（调用方再统一加星头的 π/2 朝向）。
     if (angles.isEmpty) return 0;
     if (angles.length == 1) return angles.first;
 
-    final target = progress.clamp(0.0, 1.0) * total;
-    for (var index = 0; index < distances.length - 1; index++) {
-      if (distances[index] <= target && target <= distances[index + 1]) {
-        final span = distances[index + 1] - distances[index];
-        final fraction = span <= 0 ? 0.0 : (target - distances[index]) / span;
-        return _lerpAngle(angles[index], angles[index + 1], fraction);
+    final target = progress.clamp(0.0, 1.0) * cached.total;
+    var low = 0;
+    var high = distances.length - 1;
+    while (high - low > 1) {
+      final mid = (low + high) >> 1;
+      if (distances[mid] <= target) {
+        low = mid;
+      } else {
+        high = mid;
       }
     }
-    return angles.last;
+    final span = distances[high] - distances[low];
+    final fraction = span <= 0 ? 0.0 : (target - distances[low]) / span;
+    return _lerpAngle(angles[low], angles[high], fraction);
   }
 
   List<({Offset point, double angle})> _slideTangentAnchors(

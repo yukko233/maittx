@@ -24,13 +24,16 @@ class ChartPreviewSettingsDelegate {
   final bool showFps;
   final bool showVideo;
   final bool showCover;
-  final bool videoLoading;
   final String? videoError;
   final String videoServer;
   final double musicVolume;
+  final bool answerEnabled;
   final double soundVolume;
+  final bool judgeEnabled;
+  final double judgeVolume;
   final int musicOffsetMs;
   final int soundOffsetMs;
+  final int judgeOffsetMs;
   final bool answerReady;
   final int answerSoundType;
   final int breakSoundType;
@@ -55,9 +58,13 @@ class ChartPreviewSettingsDelegate {
   final ValueChanged<String> onBackgroundModeChanged;
   final VoidCallback onEditVideoServer;
   final ValueChanged<double> onMusicVolumeChanged;
+  final ValueChanged<bool> onAnswerEnabledChanged;
   final ValueChanged<double> onSoundVolumeChanged;
+  final ValueChanged<bool> onJudgeEnabledChanged;
+  final ValueChanged<double> onJudgeVolumeChanged;
   final ValueChanged<int> onMusicOffsetChanged;
   final ValueChanged<int> onSoundOffsetChanged;
+  final ValueChanged<int> onJudgeOffsetChanged;
   final ValueChanged<int> onAnswerSoundTypeChanged;
   final ValueChanged<int> onBreakSoundTypeChanged;
   final ValueChanged<int> onExSoundTypeChanged;
@@ -83,13 +90,16 @@ class ChartPreviewSettingsDelegate {
     required this.showFps,
     required this.showVideo,
     required this.showCover,
-    required this.videoLoading,
     required this.videoError,
     required this.videoServer,
     required this.musicVolume,
+    required this.answerEnabled,
     required this.soundVolume,
+    required this.judgeEnabled,
+    required this.judgeVolume,
     required this.musicOffsetMs,
     required this.soundOffsetMs,
+    required this.judgeOffsetMs,
     required this.answerReady,
     required this.answerSoundType,
     required this.breakSoundType,
@@ -113,9 +123,13 @@ class ChartPreviewSettingsDelegate {
     required this.onBackgroundModeChanged,
     required this.onEditVideoServer,
     required this.onMusicVolumeChanged,
+    required this.onAnswerEnabledChanged,
     required this.onSoundVolumeChanged,
+    required this.onJudgeEnabledChanged,
+    required this.onJudgeVolumeChanged,
     required this.onMusicOffsetChanged,
     required this.onSoundOffsetChanged,
+    required this.onJudgeOffsetChanged,
     required this.onAnswerSoundTypeChanged,
     required this.onBreakSoundTypeChanged,
     required this.onExSoundTypeChanged,
@@ -516,11 +530,6 @@ class ChartPreviewSettingsContent extends StatelessWidget {
         choices: const {'cover': '封面', 'video': '视频', 'none': '纯黑'},
         onChanged: delegate.onBackgroundModeChanged,
       ),
-      if (delegate.videoLoading)
-        const Padding(
-          padding: EdgeInsets.symmetric(vertical: 4),
-          child: LinearProgressIndicator(minHeight: 2),
-        ),
       if (delegate.videoError != null)
         Text(
           delegate.videoError!,
@@ -544,20 +553,42 @@ class ChartPreviewSettingsContent extends StatelessWidget {
         value: delegate.musicVolume,
         min: 0,
         max: 1,
-        divisions: 10,
+        divisions: 20,
         valueLabel: '${(delegate.musicVolume * 100).round()}%',
         onChanged: delegate.onMusicVolumeChanged,
+      ),
+      const Divider(color: Colors.white12, height: 12),
+      _switchSetting(
+        '正解音（判定 / 滑条 / 触摸）',
+        delegate.answerEnabled,
+        delegate.onAnswerEnabledChanged,
       ),
       _sliderSetting(
         label: '正解音音量',
         value: delegate.soundVolume,
         min: 0,
         max: 1,
-        divisions: 10,
+        divisions: 20,
         valueLabel: '${(delegate.soundVolume * 100).round()}%',
         onChanged: delegate.onSoundVolumeChanged,
       ),
       if (ChartAnswerSounds.hasSelectableVariants) _answerSoundTypeSetting(),
+      const Divider(color: Colors.white12, height: 12),
+      _switchSetting(
+        '击打音（节拍引导滴答）',
+        delegate.judgeEnabled,
+        delegate.onJudgeEnabledChanged,
+      ),
+      _sliderSetting(
+        label: '击打音音量',
+        value: delegate.judgeVolume,
+        min: 0,
+        max: 1,
+        divisions: 20,
+        valueLabel: '${(delegate.judgeVolume * 100).round()}%',
+        onChanged: delegate.onJudgeVolumeChanged,
+      ),
+      const Divider(color: Colors.white12, height: 12),
       _sliderWithStepper(
         label: '音乐偏移',
         value: delegate.musicOffsetMs.toDouble(),
@@ -577,6 +608,16 @@ class ChartPreviewSettingsContent extends StatelessWidget {
         step: 1,
         valueLabel: '${delegate.soundOffsetMs}ms',
         onChanged: (value) => delegate.onSoundOffsetChanged(value.round()),
+      ),
+      _sliderWithStepper(
+        label: '击打音偏移',
+        value: delegate.judgeOffsetMs.toDouble(),
+        min: -200,
+        max: 200,
+        divisions: 80,
+        step: 1,
+        valueLabel: '${delegate.judgeOffsetMs}ms',
+        onChanged: (value) => delegate.onJudgeOffsetChanged(value.round()),
       ),
       Align(
         alignment: Alignment.centerRight,

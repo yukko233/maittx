@@ -17,6 +17,7 @@ class ChartPreviewTimeline extends StatefulWidget {
   final VoidCallback? onSeekStart;
   final VoidCallback? onSeekEnd;
   final ChartAbLoopState abLoop;
+  final double height;
 
   const ChartPreviewTimeline({
     super.key,
@@ -26,6 +27,7 @@ class ChartPreviewTimeline extends StatefulWidget {
     this.onSeekStart,
     this.onSeekEnd,
     this.abLoop = ChartAbLoopState.off,
+    this.height = 64,
   });
 
   @override
@@ -89,7 +91,7 @@ class _ChartPreviewTimelineState extends State<ChartPreviewTimeline> {
           onPanEnd: (_) => _endScrub(),
           onPanCancel: _endScrub,
           child: SizedBox(
-            height: 64,
+            height: widget.height,
             width: double.infinity,
             child: Stack(
               fit: StackFit.expand,
