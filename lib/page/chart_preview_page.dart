@@ -77,6 +77,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
   Future<void>? _audioLoadFuture;
   bool _answerReady = false;
   bool _answerEnabled = false;
+  bool _judgeEnabled = false;
   bool _resumeAfterSeek = false;
   bool _timelineSeeking = false;
   Duration _lastFrameUpdate = Duration.zero;
@@ -96,12 +97,14 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
   String _judgmentLineDesign = 'simple';
   int _musicOffsetMs = 0;
   int _soundOffsetMs = 0;
+  int _judgeOffsetMs = 0;
   int _fpsLimit = 0;
   final ValueNotifier<int> _displayFps = ValueNotifier(0);
   Duration? _fpsSampleStartedAt;
   int _fpsSampleFrames = 0;
   double _musicVolume = 0.8;
   double _soundVolume = 0.5;
+  double _judgeVolume = 0.5;
   int _answerSoundType = ChartPreviewAudioController.minAnswerSoundType;
   int _breakSoundType = ChartPreviewAudioController.minBreakSoundType;
   int _exSoundType = ChartPreviewAudioController.minExSoundType;
@@ -240,11 +243,18 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
             (prefs.getDouble('${_settingsPrefix}soundVolume') ?? _soundVolume)
                 .clamp(0.0, 1.0)
                 .toDouble();
+        _judgeVolume =
+            (prefs.getDouble('${_settingsPrefix}judgeVolume') ?? _soundVolume)
+                .clamp(0.0, 1.0)
+                .toDouble();
         _musicOffsetMs =
             (prefs.getInt('${_settingsPrefix}musicOffset') ?? _musicOffsetMs)
                 .clamp(-2000, 2000);
         _soundOffsetMs =
             (prefs.getInt('${_settingsPrefix}soundOffset') ?? _soundOffsetMs)
+                .clamp(-200, 200);
+        _judgeOffsetMs =
+            (prefs.getInt('${_settingsPrefix}judgeOffset') ?? _soundOffsetMs)
                 .clamp(-200, 200);
         _answerSoundType =
             (prefs.getInt('${_settingsPrefix}soundType') ?? _answerSoundType)
@@ -276,6 +286,8 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
         if (const bool.fromEnvironment('MAITTX_SHOW_FPS')) _showFps = true;
         _answerEnabled =
             prefs.getBool('${_settingsPrefix}soundEnabled') ?? _answerEnabled;
+        _judgeEnabled =
+            prefs.getBool('${_settingsPrefix}judgeEnabled') ?? _answerEnabled;
         _showVideo = prefs.getBool('${_settingsPrefix}showVideo') ?? _showVideo;
         _showCover =
             prefs.getBool('${_settingsPrefix}showCover') ?? !_showVideo;
@@ -334,8 +346,10 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
         prefs.setString('${_settingsPrefix}judgment', _judgmentLineDesign),
         prefs.setDouble('${_settingsPrefix}musicVolume', _musicVolume),
         prefs.setDouble('${_settingsPrefix}soundVolume', _soundVolume),
+        prefs.setDouble('${_settingsPrefix}judgeVolume', _judgeVolume),
         prefs.setInt('${_settingsPrefix}musicOffset', _musicOffsetMs),
         prefs.setInt('${_settingsPrefix}soundOffset', _soundOffsetMs),
+        prefs.setInt('${_settingsPrefix}judgeOffset', _judgeOffsetMs),
         prefs.setInt('${_settingsPrefix}soundType', _answerSoundType),
         prefs.setInt('${_settingsPrefix}breakType', _breakSoundType),
         prefs.setInt('${_settingsPrefix}exType', _exSoundType),
@@ -343,6 +357,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
         prefs.setInt('${_settingsPrefix}fps', _fpsLimit),
         prefs.setBool('${_settingsPrefix}showFps', _showFps),
         prefs.setBool('${_settingsPrefix}soundEnabled', _answerEnabled),
+        prefs.setBool('${_settingsPrefix}judgeEnabled', _judgeEnabled),
         prefs.setBool('${_settingsPrefix}showVideo', _showVideo),
         prefs.setBool('${_settingsPrefix}showCover', _showCover),
         prefs.setString('${_settingsPrefix}videoServer', _videoServer),
@@ -403,9 +418,12 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
         speed: _speed,
         musicOffsetMs: _musicOffsetMs,
         answerOffsetMs: _soundOffsetMs,
+        judgeOffsetMs: _judgeOffsetMs,
         musicVolume: _musicVolume,
         answerVolume: _soundVolume,
+        judgeVolume: _judgeVolume,
         answerEnabled: _answerEnabled,
+        judgeEnabled: _judgeEnabled,
         answerSoundType: _answerSoundType,
         breakSoundType: _breakSoundType,
         exSoundType: _exSoundType,
@@ -1306,6 +1324,10 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
       unawaited(_setAnswerEnabled(!_answerEnabled));
       return KeyEventResult.handled;
     }
+    if (key == LogicalKeyboardKey.keyJ) {
+      unawaited(_setJudgeEnabled(!_judgeEnabled));
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.keyF) {
       unawaited(_toggleFullscreen());
       return KeyEventResult.handled;
@@ -1990,6 +2012,12 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
         appBar: _fullscreen
             ? null
             : AppBar(
+                toolbarHeight: 46,
+                titleTextStyle: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 17,
+                  fontWeight: FontWeight.w600,
+                ),
                 title: Text(
                   '谱面预览 · ${_selectedDifficultyLabel.isEmpty ? widget.difficulty.label : _selectedDifficultyLabel}',
                 ),
@@ -2044,19 +2072,55 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
   Widget _buildResponsiveContent(SimaiChart chart, BoxConstraints constraints) {
     final width = constraints.maxWidth;
     final height = constraints.maxHeight;
+    final size = Size(width, height);
     final usePhoneLayout = width < 600;
     final responsiveMode = usePhoneLayout
         ? null
-        : ChartPreviewResponsiveLayout.modeFor(Size(width, height));
+        : ChartPreviewResponsiveLayout.modeFor(size);
     final isDesktopMode = responsiveMode == ChartPreviewLayoutMode.desktop;
-    final scrollableControls =
-        !usePhoneLayout && (_fullscreen || isDesktopMode);
+    final remainingPortraitHeight = math.max(0.0, height - width);
+    final isSplitDock =
+        !isDesktopMode &&
+        !_fullscreen &&
+        ChartPreviewResponsiveLayout.usesSplitPortraitDock(size);
+    final tightPortrait =
+        !isDesktopMode &&
+        (isSplitDock ||
+            remainingPortraitHeight < (_fullscreen ? 190 : 250));
+    final generousSpacing =
+        !isDesktopMode &&
+        !isSplitDock &&
+        !tightPortrait &&
+        remainingPortraitHeight >= 355;
+    final double timelineHeight;
+    if (isDesktopMode) {
+      timelineHeight = 64.0;
+    } else if (isSplitDock) {
+      timelineHeight = 36.0;
+    } else if (_fullscreen) {
+      timelineHeight = (remainingPortraitHeight - (tightPortrait ? 88 : 140))
+          .clamp(38.0, 96.0)
+          .toDouble();
+    } else if (tightPortrait) {
+      timelineHeight = (remainingPortraitHeight - 86 - 88)
+          .clamp(36.0, 52.0)
+          .toDouble();
+    } else {
+      timelineHeight = (remainingPortraitHeight -
+              98 -
+              (generousSpacing ? 148 : 140))
+          .clamp(52.0, 104.0)
+          .toDouble();
+    }
     final stage = _buildStageSurface(chart);
-    final summary = _buildChartSummary(chart);
+    final summary = _buildChartSummary(chart, compact: tightPortrait);
     final controls = _buildControls(
       chart,
-      sidePanel: scrollableControls,
+      sidePanel: isDesktopMode,
       alwaysShowSettings: isDesktopMode && !_fullscreen,
+      compact: tightPortrait,
+      timelineHeight: timelineHeight,
+      generousSpacing: generousSpacing,
     );
     final content = ChartPreviewResponsiveLayout(
       stage: stage,
@@ -2243,7 +2307,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
       ),
     );
   }
-  Widget _buildChartSummary(SimaiChart chart) {
+  Widget _buildChartSummary(SimaiChart chart, {bool compact = false}) {
     final counts = chart.noteCounts;
     final showDesigner =
         widget.song.category != '宴会场' &&
@@ -2251,140 +2315,64 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
         chart.designer.trim().isNotEmpty;
     final availableInotes = _availableInotes();
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
+      padding: EdgeInsets.symmetric(
+        horizontal: 12,
+        vertical: compact ? 4 : 6,
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final maxWidth = constraints.maxWidth;
+          final showDesignerInRow = showDesigner && maxWidth >= 260;
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(
-                flex: showDesigner ? 3 : 1,
-                child: Text(
-                  widget.song.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.left,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 15,
-                  ),
-                ),
-              ),
-              if (showDesigner) ...[
-                const SizedBox(width: 12),
-                Expanded(
-                  flex: 2,
-                  child: Text(
-                    chart.designer,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.right,
-                    style: const TextStyle(color: Colors.white54, fontSize: 12),
-                  ),
-                ),
-              ],
-            ],
-          ),
-          if (availableInotes.length > 1) ...[
-            const SizedBox(height: 6),
-            SizedBox(
-              width: double.infinity,
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: availableInotes
-                      .map(
-                        (inote) {
-                          final isSelected = chart.inoteNumber == inote;
-                          return Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: ChoiceChip(
-                              label: Text(
-                                _labelForInote(inote),
-                                style: TextStyle(
-                                  color: isSelected
-                                      ? Colors.white
-                                      : const Color(0xFFE2E8F0),
-                                  fontWeight: isSelected
-                                      ? FontWeight.w600
-                                      : FontWeight.w500,
-                                ),
-                              ),
-                              selected: isSelected,
-                              showCheckmark: false,
-                              onSelected: (_) => unawaited(_selectInote(inote)),
-                              visualDensity: VisualDensity.compact,
-                              materialTapTargetSize:
-                                  MaterialTapTargetSize.shrinkWrap,
-                            ),
-                          );
-                        },
-                      )
-                      .toList(),
-                ),
-              ),
-            ),
-          ],
-          const SizedBox(height: 4),
-          ValueListenableBuilder<double>(
-            valueListenable: _controlPosition,
-            builder: (context, position, _) {
-              final bpm = chart.bpmAt(position);
-              final bpmLabel = (bpm - bpm.round()).abs() < 0.05
-                  ? bpm.round().toString()
-                  : bpm.toStringAsFixed(1);
-              final measure = math.max(1, (chart.beatAt(position) / 4).floor() + 1);
-              final completed = chart.completedNoteCountsAt(position);
-              final items = <Widget>[
-                _noteCountItem(
-                  'TAP',
-                  counts.tap,
-                  completed.tap,
-                  const Color(0xFFFF5B8D),
-                ),
-                _noteCountItem(
-                  'HOLD',
-                  counts.hold,
-                  completed.hold,
-                  const Color(0xFFFFC857),
-                ),
-                _noteCountItem(
-                  'SLIDER',
-                  counts.slide,
-                  completed.slide,
-                  const Color(0xFF5CA8FF),
-                ),
-                _noteCountItem(
-                  'TOUCH',
-                  counts.touch,
-                  completed.touch,
-                  const Color(0xFF48DDE0),
-                ),
-                _noteCountItem(
-                  'BREAK 保护',
-                  counts.breakProtected,
-                  completed.breakProtected,
-                  const Color(0xFFFFB15C),
-                ),
-                _noteCountItem(
-                  'BREAK',
-                  counts.breakUnprotected,
-                  completed.breakUnprotected,
-                  const Color(0xFFFF8C00),
-                ),
-              ];
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+              Row(
                 children: [
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    children: [
-                      Container(
+                  Expanded(
+                    child: Text(
+                      widget.song.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.left,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: compact ? 13.5 : 14.5,
+                      ),
+                    ),
+                  ),
+                  if (showDesignerInRow) ...[
+                    const SizedBox(width: 8),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: maxWidth * 0.28),
+                      child: Text(
+                        chart.designer,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.right,
+                        style: TextStyle(
+                          color: Colors.white54,
+                          fontSize: compact ? 10.5 : 11.5,
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(width: 8),
+                  ValueListenableBuilder<double>(
+                    valueListenable: _controlPosition,
+                    builder: (context, position, _) {
+                      final bpm = chart.bpmAt(position);
+                      final bpmLabel = (bpm - bpm.round()).abs() < 0.05
+                          ? bpm.round().toString()
+                          : bpm.toStringAsFixed(1);
+                      final measure = math.max(
+                        1,
+                        (chart.beatAt(position) / 4).floor() + 1,
+                      );
+                      return Container(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
+                          horizontal: 7,
                           vertical: 2,
                         ),
                         decoration: BoxDecoration(
@@ -2393,69 +2381,161 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
                           border: Border.all(color: Colors.white12),
                         ),
                         child: Text(
-                          'BPM $bpmLabel · 第 $measure 小节',
+                          maxWidth >= 280
+                              ? 'BPM $bpmLabel · 第 $measure 小节'
+                              : 'BPM $bpmLabel',
                           style: const TextStyle(
                             color: Color(0xFFE2E8F0),
-                            fontSize: 11,
+                            fontSize: 10.5,
                             fontWeight: FontWeight.w600,
                             fontFeatures: [ui.FontFeature.tabularFigures()],
                           ),
                         ),
-                      ),
-                      if (_abLoop.isActive) ...[
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0x2E34D399),
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(color: const Color(0x8034D399)),
-                          ),
-                          child: Text(
-                            'A-B ${_formatTime(_abLoop.start!)}–${_formatTime(_abLoop.end!)}',
-                            style: const TextStyle(
-                              color: Color(0xFF6EE7B7),
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              fontFeatures: [ui.FontFeature.tabularFigures()],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  LayoutBuilder(
-                    builder: (context, constraints) {
-                      final columns = constraints.maxWidth >= 560 ? 3 : 2;
-                      const spacing = 8.0;
-                      final itemWidth =
-                          (constraints.maxWidth - spacing * (columns - 1)) /
-                          columns;
-                      return Wrap(
-                        spacing: spacing,
-                        runSpacing: 0,
-                        children: [
-                          for (final item in items)
-                            SizedBox(width: itemWidth, child: item),
-                        ],
                       );
                     },
                   ),
                 ],
-              );
-            },
-          ),
-        ],
+              ),
+              if (availableInotes.length > 1) ...[
+                SizedBox(height: compact ? 3 : 5),
+                SizedBox(
+                  width: double.infinity,
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (var i = 0; i < availableInotes.length; i++) ...[
+                          if (i > 0) const SizedBox(width: 6),
+                          _summaryDifficultyPill(
+                            label: _labelForInote(availableInotes[i]),
+                            selected: chart.inoteNumber == availableInotes[i],
+                            compact: compact,
+                            onTap: () =>
+                                unawaited(_selectInote(availableInotes[i])),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+              SizedBox(height: compact ? 3 : 5),
+              ValueListenableBuilder<double>(
+                valueListenable: _controlPosition,
+                builder: (context, position, _) {
+                  final completed = chart.completedNoteCountsAt(position);
+                  final items = <Widget>[
+                    _noteCountItem(
+                      'TAP',
+                      counts.tap,
+                      completed.tap,
+                      const Color(0xFFFF5B8D),
+                      compact: compact,
+                    ),
+                    _noteCountItem(
+                      'HOLD',
+                      counts.hold,
+                      completed.hold,
+                      const Color(0xFFFFC857),
+                      compact: compact,
+                    ),
+                    _noteCountItem(
+                      'SLIDER',
+                      counts.slide,
+                      completed.slide,
+                      const Color(0xFF5CA8FF),
+                      compact: compact,
+                    ),
+                    _noteCountItem(
+                      'TOUCH',
+                      counts.touch,
+                      completed.touch,
+                      const Color(0xFF48DDE0),
+                      compact: compact,
+                    ),
+                    _noteCountItem(
+                      'BREAK 保护',
+                      counts.breakProtected,
+                      completed.breakProtected,
+                      const Color(0xFFFFB15C),
+                      compact: compact,
+                    ),
+                    _noteCountItem(
+                      'BREAK',
+                      counts.breakUnprotected,
+                      completed.breakUnprotected,
+                      const Color(0xFFFF8C00),
+                      compact: compact,
+                    ),
+                  ];
+                  final columns = maxWidth >= 290 ? 3 : 2;
+                  const spacing = 8.0;
+                  final itemWidth =
+                      (maxWidth - spacing * (columns - 1)) / columns;
+                  return Wrap(
+                    spacing: spacing,
+                    runSpacing: 0,
+                    children: [
+                      for (final item in items)
+                        SizedBox(width: itemWidth, child: item),
+                    ],
+                  );
+                },
+              ),
+            ],
+          );
+        },
       ),
     );
   }
 
-  Widget _noteCountItem(String label, int total, int completed, Color color) {
+  Widget _summaryDifficultyPill({
+    required String label,
+    required bool selected,
+    required bool compact,
+    required VoidCallback onTap,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final bgColor = selected
+        ? scheme.primary.withValues(alpha: 0.24)
+        : const Color(0xFF222434);
+    final borderColor = selected ? scheme.primary : Colors.white12;
+    return Material(
+      color: bgColor,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(7),
+        side: BorderSide(color: borderColor),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 8 : 10,
+            vertical: compact ? 2.5 : 3.5,
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: compact ? 11 : 11.5,
+              color: selected ? Colors.white : const Color(0xFFE2E8F0),
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _noteCountItem(
+    String label,
+    int total,
+    int completed,
+    Color color, {
+    bool compact = false,
+  }) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 1),
+      padding: EdgeInsets.symmetric(vertical: compact ? 0.5 : 1),
       child: Row(
         children: [
           Expanded(
@@ -2477,9 +2557,9 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
               ),
             ),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 4),
           ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 50),
+            constraints: const BoxConstraints(minWidth: 42),
             child: Text(
               '$completed/$total',
               maxLines: 1,
@@ -2502,52 +2582,66 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
     SimaiChart chart, {
     bool sidePanel = false,
     bool alwaysShowSettings = false,
+    bool compact = false,
+    double timelineHeight = 64,
+    bool generousSpacing = false,
   }) {
     final content = RepaintBoundary(
       child: Material(
         color: const Color(0xFF1C1D29),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(8, 2, 8, 8),
+          padding: EdgeInsets.fromLTRB(
+            12,
+            compact ? 4 : 8,
+            12,
+            compact ? 2 : 6,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: Stack(
-                  children: [
-                    ChartPreviewTimeline(
-                      chart: chart,
-                      position: _controlPosition,
-                      abLoop: _abLoop,
-                      onSeekStart: _beginTimelineSeek,
-                      onSeek: _seekTimeline,
-                      onSeekEnd: () => unawaited(_endTimelineSeek()),
-                    ),
-                    if (_gifRange != null)
-                      Positioned.fill(
-                        child: IgnorePointer(
-                          child: ChartPreviewOverviewSelection(
-                            chart: chart,
-                            position: _position,
-                            range: _gifRange!,
-                          ),
+              Stack(
+                children: [
+                  ChartPreviewTimeline(
+                    chart: chart,
+                    position: _controlPosition,
+                    abLoop: _abLoop,
+                    height: timelineHeight,
+                    onSeekStart: _beginTimelineSeek,
+                    onSeek: _seekTimeline,
+                    onSeekEnd: () => unawaited(_endTimelineSeek()),
+                  ),
+                  if (_gifRange != null)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: ChartPreviewOverviewSelection(
+                          chart: chart,
+                          position: _position,
+                          range: _gifRange!,
                         ),
                       ),
-                  ],
-                ),
+                    ),
+                ],
               ),
               if (_gifRange != null) ...[
                 const SizedBox(height: 4),
                 _buildGifExportPanel(chart),
               ],
-              const SizedBox(height: 4),
-              _buildQuickActionStrip(alwaysShowSettings: alwaysShowSettings),
-              const SizedBox(height: 2),
-              _buildTransportControls(),
+              SizedBox(height: compact ? 3 : (generousSpacing ? 10 : 7)),
+              _buildQuickActionStrip(
+                alwaysShowSettings: alwaysShowSettings,
+                compact: compact,
+              ),
+              SizedBox(height: compact ? 2 : (generousSpacing ? 10 : 7)),
+              _buildTransportControls(
+                alwaysShowSettings: alwaysShowSettings,
+                compact: compact,
+              ),
+              SizedBox(height: compact ? 0 : (generousSpacing ? 8 : 5)),
               _buildControlStatus(
                 chart,
                 sidePanel: sidePanel,
                 alwaysShowSettings: alwaysShowSettings,
+                compact: compact,
               ),
               if (alwaysShowSettings)
                 ConstrainedBox(
@@ -2627,7 +2721,10 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
     _ => '镜像',
   };
 
-  Widget _buildQuickActionStrip({required bool alwaysShowSettings}) {
+  Widget _buildQuickActionStrip({
+    required bool alwaysShowSettings,
+    bool compact = false,
+  }) {
     final speedActive = (_speed - 1.0).abs() > 0.01;
     final mirrorActive = _mirrorMode != 'none';
     final abColor = _abLoop.isActive
@@ -2638,66 +2735,99 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
     final abLabel = _abLoop.isActive
         ? 'A↔B ${_formatTime(_abLoop.start!)}–${_formatTime(_abLoop.end!)}'
         : _abLoop.shortLabel;
-    return SizedBox(
-      height: 30,
-      width: double.infinity,
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        child: Row(
-          children: [
-            _quickPill(
-              icon: Icons.speed_rounded,
-              label: '${_speed.toStringAsFixed(2)}x',
-              active: speedActive,
-              tooltip: '点击切换常用倍速 ([ / ])',
-              onTap: _cycleQuickSpeed,
-              onLongPress: () => _openSettingsSheet(
-                tabIndex: 0,
-                alwaysShowSettings: alwaysShowSettings,
-              ),
-            ),
-            const SizedBox(width: 6),
-            _quickPill(
-              icon: Icons.repeat_rounded,
-              label: abLabel,
-              active: _abLoop.hasStart,
-              accentColor: abColor,
-              tooltip: 'A-B 循环 (L)，长按清除',
-              onTap: _toggleAbLoop,
-              onLongPress: _abLoop.hasStart ? _clearAbLoop : null,
-            ),
-            const SizedBox(width: 6),
-            _quickPill(
-              icon: Icons.bolt_rounded,
-              label: 'HS ${_hiSpeed.toStringAsFixed(2)}',
-              active: false,
-              tooltip: '流速设置 (↑ / ↓)',
-              onTap: () => _openSettingsSheet(
-                tabIndex: 0,
-                alwaysShowSettings: alwaysShowSettings,
-              ),
-            ),
-            const SizedBox(width: 6),
-            _quickPill(
-              icon: Icons.flip_rounded,
-              label: _mirrorShortLabel(),
-              active: mirrorActive,
-              tooltip: '点击切换镜像模式',
-              onTap: _cycleMirrorMode,
-            ),
-            const SizedBox(width: 6),
-            _quickPill(
-              icon: _answerEnabled
-                  ? Icons.volume_up_rounded
-                  : Icons.volume_off_rounded,
-              label: _answerEnabled ? '正解音开' : '正解音关',
-              active: _answerEnabled,
-              tooltip: '切换正解音 (M)',
-              onTap: () => unawaited(_setAnswerEnabled(!_answerEnabled)),
-            ),
-          ],
+    final pills = <Widget>[
+      _quickPill(
+        icon: Icons.speed_rounded,
+        label: '${_speed.toStringAsFixed(2)}x',
+        active: speedActive,
+        compact: compact,
+        tooltip: '点击切换常用倍速 ([ / ])',
+        onTap: _cycleQuickSpeed,
+        onLongPress: () => _openSettingsSheet(
+          tabIndex: 0,
+          alwaysShowSettings: alwaysShowSettings,
         ),
+      ),
+      _quickPill(
+        icon: Icons.repeat_rounded,
+        label: abLabel,
+        active: _abLoop.hasStart,
+        compact: compact,
+        accentColor: abColor,
+        tooltip: 'A-B 循环 (L)，长按清除',
+        onTap: _toggleAbLoop,
+        onLongPress: _abLoop.hasStart ? _clearAbLoop : null,
+      ),
+      _quickPill(
+        icon: Icons.bolt_rounded,
+        label: 'HS ${_hiSpeed.toStringAsFixed(2)}',
+        active: false,
+        compact: compact,
+        tooltip: '流速设置 (↑ / ↓)',
+        onTap: () => _openSettingsSheet(
+          tabIndex: 0,
+          alwaysShowSettings: alwaysShowSettings,
+        ),
+      ),
+      _quickPill(
+        icon: Icons.flip_rounded,
+        label: _mirrorShortLabel(),
+        active: mirrorActive,
+        compact: compact,
+        tooltip: '点击切换镜像模式',
+        onTap: _cycleMirrorMode,
+      ),
+      _quickPill(
+        icon: _answerEnabled
+            ? Icons.volume_up_rounded
+            : Icons.volume_off_rounded,
+        label: '正解音',
+        active: _answerEnabled,
+        compact: compact,
+        tooltip: '切换正解音 (M)，长按打开音频设置',
+        onTap: () => unawaited(_setAnswerEnabled(!_answerEnabled)),
+        onLongPress: () => _openSettingsSheet(
+          tabIndex: 2,
+          alwaysShowSettings: alwaysShowSettings,
+        ),
+      ),
+      _quickPill(
+        icon: _judgeEnabled
+            ? Icons.graphic_eq_rounded
+            : Icons.music_off_rounded,
+        label: '击打音',
+        active: _judgeEnabled,
+        compact: compact,
+        accentColor: const Color(0xFF38BDF8),
+        tooltip: '切换击打音 (J)，长按打开音频设置',
+        onTap: () => unawaited(_setJudgeEnabled(!_judgeEnabled)),
+        onLongPress: () => _openSettingsSheet(
+          tabIndex: 2,
+          alwaysShowSettings: alwaysShowSettings,
+        ),
+      ),
+    ];
+    return SizedBox(
+      height: compact ? 23 : 28,
+      width: double.infinity,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          return SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minWidth: constraints.maxWidth),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  for (var i = 0; i < pills.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 4),
+                    pills[i],
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -2710,6 +2840,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
     required VoidCallback onTap,
     VoidCallback? onLongPress,
     Color? accentColor,
+    bool compact = false,
   }) {
     final scheme = Theme.of(context).colorScheme;
     final highlight = accentColor ?? scheme.primary;
@@ -2730,17 +2861,24 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
           onTap: onTap,
           onLongPress: onLongPress,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 6 : 7,
+              vertical: compact ? 2 : 3,
+            ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon, size: 14, color: active ? highlight : fgColor),
-                const SizedBox(width: 4),
+                Icon(
+                  icon,
+                  size: 13,
+                  color: active ? highlight : fgColor,
+                ),
+                const SizedBox(width: 3),
                 Text(
                   label,
                   style: TextStyle(
                     color: fgColor,
-                    fontSize: 11.5,
+                    fontSize: 11,
                     fontWeight: active ? FontWeight.w600 : FontWeight.w500,
                     fontFeatures: const [ui.FontFeature.tabularFigures()],
                   ),
@@ -2753,7 +2891,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
     );
   }
 
-  Widget _buildPlayButton() {
+  Widget _buildPlayButton({bool compact = false}) {
     final waiting = _playRequested && !_playing;
     final busy =
         _loading ||
@@ -2764,7 +2902,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
       onPressed: _loading ? null : _togglePlayback,
       icon: busy
           ? SizedBox.square(
-              dimension: 22,
+              dimension: compact ? 18 : 22,
               child: CircularProgressIndicator(
                 strokeWidth: 2.4,
                 color: _loading
@@ -2778,26 +2916,45 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
           : waiting
           ? '正在缓冲，点击取消'
           : '播放/暂停 (Space)',
-      iconSize: 28,
-      padding: const EdgeInsets.all(10),
+      iconSize: compact ? 21 : 26,
+      padding: EdgeInsets.zero,
+      constraints: BoxConstraints.tightFor(
+        width: compact ? 34 : 46,
+        height: compact ? 34 : 46,
+      ),
     );
   }
 
-  Widget _buildTransportControls() {
-    final primaryButton = _buildPlayButton();
+  Widget _buildTransportControls({
+    required bool alwaysShowSettings,
+    bool compact = false,
+  }) {
+    final primaryButton = _buildPlayButton(compact: compact);
     final secondaryButtons = <Widget>[
       _controlButton(
         Icons.keyboard_double_arrow_left,
         '上一小节 (Shift+←)',
         () => _stepMeasure(-1),
+        compact: compact,
       ),
-      _controlButton(Icons.chevron_left, '上一拍 (←)', () => _stepPosition(-1)),
+      _controlButton(
+        Icons.chevron_left,
+        '上一拍 (←)',
+        () => _stepPosition(-1),
+        compact: compact,
+      ),
       primaryButton,
-      _controlButton(Icons.chevron_right, '下一拍 (→)', () => _stepPosition(1)),
+      _controlButton(
+        Icons.chevron_right,
+        '下一拍 (→)',
+        () => _stepPosition(1),
+        compact: compact,
+      ),
       _controlButton(
         Icons.keyboard_double_arrow_right,
         '下一小节 (Shift+→)',
         () => _stepMeasure(1),
+        compact: compact,
       ),
     ];
     final auxiliaryButtons = <Widget>[
@@ -2805,28 +2962,41 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
         Icons.refresh,
         _abLoop.isActive ? '回到 A 点 (R)' : '重播本小节 (R)',
         _restartCurrentMeasure,
+        compact: compact,
       ),
       _controlButton(
-        _answerEnabled ? Icons.volume_up : Icons.volume_off,
-        _answerEnabled ? '关闭正解音 (M)' : '开启正解音 (M)',
-        () => unawaited(_setAnswerEnabled(!_answerEnabled)),
+        Icons.equalizer_rounded,
+        '音频设置（音乐 / 正解音 / 击打音）',
+        () => _openSettingsSheet(
+          tabIndex: 2,
+          alwaysShowSettings: alwaysShowSettings,
+        ),
+        compact: compact,
       ),
     ];
-    final row = Row(
-      mainAxisSize: MainAxisSize.min,
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        ...secondaryButtons.take(2),
-        const SizedBox(width: 2),
-        primaryButton,
-        const SizedBox(width: 2),
-        ...secondaryButtons.skip(3),
-        const SizedBox(width: 6),
-        ...auxiliaryButtons,
-      ],
-    );
-    return Center(
-      child: SingleChildScrollView(scrollDirection: Axis.horizontal, child: row),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return Center(
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minWidth: math.min(constraints.maxWidth, 340),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  ...secondaryButtons.take(2),
+                  primaryButton,
+                  ...secondaryButtons.skip(3),
+                  ...auxiliaryButtons,
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -2834,16 +3004,22 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
     SimaiChart chart, {
     required bool sidePanel,
     required bool alwaysShowSettings,
+    bool compact = false,
   }) {
     final time = ValueListenableBuilder<double>(
       valueListenable: _controlPosition,
       builder: (context, position, _) => Text(
         '${_formatTime(position)} / ${_formatTime(chart.duration)}',
-        style: const TextStyle(
+        style: TextStyle(
           color: Colors.white70,
-          fontFeatures: [ui.FontFeature.tabularFigures()],
+          fontSize: compact ? 11.5 : 12.5,
+          fontFeatures: const [ui.FontFeature.tabularFigures()],
         ),
       ),
+    );
+    final compactIconConstraints = BoxConstraints.tightFor(
+      width: compact ? 30 : 34,
+      height: compact ? 24 : 30,
     );
     final actions = <Widget>[
       if (_audioFailed)
@@ -2851,37 +3027,54 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
           message: '音频不可用，当前仅播放谱面画面；音乐和正解音不会播放',
           child: Icon(Icons.music_off, color: Colors.white54),
         ),
-      if (_audioReady && _answerEnabled && !_answerReady)
+      if (_audioReady && (_answerEnabled || _judgeEnabled) && !_answerReady)
         const Tooltip(
-          message: '正解音资源加载失败',
+          message: '音效资源加载失败',
           child: Icon(Icons.volume_off, color: Colors.orangeAccent),
         ),
       if (!alwaysShowSettings)
         TextButton.icon(
           onPressed: () => _openSettingsSheet(alwaysShowSettings: false),
-          icon: const Icon(Icons.tune, size: 18),
-          label: const Text('设置'),
+          style: TextButton.styleFrom(
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 6 : 8,
+              vertical: 2,
+            ),
+            minimumSize: Size.zero,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          icon: Icon(Icons.tune, size: compact ? 15 : 17),
+          label: Text(
+            '设置',
+            style: TextStyle(fontSize: compact ? 11.5 : 12.5),
+          ),
         ),
       IconButton(
         tooltip: '复制当前时间点 URL',
         onPressed: _copyCurrentTimeUrl,
-        icon: const Icon(Icons.link, size: 20),
+        icon: Icon(Icons.link, size: compact ? 17 : 19),
         color: Colors.white70,
+        padding: EdgeInsets.zero,
+        constraints: compactIconConstraints,
         visualDensity: VisualDensity.compact,
       ),
       IconButton(
         tooltip: '画面导出',
         onPressed: _showCaptureMenu,
-        icon: const Icon(Icons.camera_alt, size: 20),
+        icon: Icon(Icons.camera_alt, size: compact ? 17 : 19),
         color: Colors.white70,
+        padding: EdgeInsets.zero,
+        constraints: compactIconConstraints,
         visualDensity: VisualDensity.compact,
       ),
       if (_fullscreen)
         IconButton(
           tooltip: '退出全屏 (Esc)',
           onPressed: _toggleFullscreen,
-          icon: const Icon(Icons.fullscreen_exit, size: 20),
+          icon: Icon(Icons.fullscreen_exit, size: compact ? 17 : 19),
           color: Colors.white70,
+          padding: EdgeInsets.zero,
+          constraints: compactIconConstraints,
           visualDensity: VisualDensity.compact,
         ),
     ];
@@ -2897,20 +3090,41 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
         ],
       );
     }
-    return Wrap(
-      alignment: WrapAlignment.spaceBetween,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [time, ...actions],
+    return SizedBox(
+      width: double.infinity,
+      child: Row(
+        children: [
+          time,
+          const Spacer(),
+          Flexible(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: Row(mainAxisSize: MainAxisSize.min, children: actions),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
-  Widget _controlButton(IconData icon, String tooltip, VoidCallback onPressed) {
+  Widget _controlButton(
+    IconData icon,
+    String tooltip,
+    VoidCallback onPressed, {
+    bool compact = false,
+  }) {
     return Tooltip(
       message: tooltip,
       child: IconButton(
         onPressed: () => unawaited(Future<void>.sync(onPressed)),
-        icon: Icon(icon, size: 20),
+        icon: Icon(icon, size: compact ? 18 : 20),
         color: Colors.white70,
+        padding: EdgeInsets.zero,
+        constraints: BoxConstraints.tightFor(
+          width: compact ? 32 : 38,
+          height: compact ? 30 : 38,
+        ),
         visualDensity: VisualDensity.compact,
       ),
     );
@@ -2964,9 +3178,13 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
       videoError: _videoError,
       videoServer: _videoServer,
       musicVolume: _musicVolume,
+      answerEnabled: _answerEnabled,
+      judgeEnabled: _judgeEnabled,
       soundVolume: _soundVolume,
+      judgeVolume: _judgeVolume,
       musicOffsetMs: _musicOffsetMs,
       soundOffsetMs: _soundOffsetMs,
+      judgeOffsetMs: _judgeOffsetMs,
       answerReady: _answerReady,
       answerSoundType: _answerSoundType,
       breakSoundType: _breakSoundType,
@@ -3014,13 +3232,20 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
       },
       onEditVideoServer: () => unawaited(_editVideoServer()),
       onMusicVolumeChanged: (value) => unawaited(_setMusicVolume(value)),
+      onAnswerEnabledChanged: (value) => unawaited(_setAnswerEnabled(value)),
+      onJudgeEnabledChanged: (value) => unawaited(_setJudgeEnabled(value)),
       onSoundVolumeChanged: (value) => unawaited(_setSoundVolume(value)),
+      onJudgeVolumeChanged: (value) => unawaited(_setJudgeVolume(value)),
       onMusicOffsetChanged: (value) {
         _updateSetting(() => _musicOffsetMs = value);
         _scheduleOffsetUpdate();
       },
       onSoundOffsetChanged: (value) {
         _updateSetting(() => _soundOffsetMs = value);
+        _scheduleOffsetUpdate();
+      },
+      onJudgeOffsetChanged: (value) {
+        _updateSetting(() => _judgeOffsetMs = value);
         _scheduleOffsetUpdate();
       },
       onAnswerSoundTypeChanged: (value) =>
@@ -3053,13 +3278,19 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
   }
 
   Future<void> _syncControllerAudioSettings(SimaiChart chart) async {
-    _audioController.setVolumes(music: _musicVolume, answer: _soundVolume);
+    _audioController.setVolumes(
+      music: _musicVolume,
+      answer: _soundVolume,
+      judge: _judgeVolume,
+    );
     await _audioController.setOffsets(
       mapping: _timeMapping(chart),
       musicOffsetMs: _musicOffsetMs,
       answerOffsetMs: _soundOffsetMs,
+      judgeOffsetMs: _judgeOffsetMs,
     );
     await _audioController.setAnswerEnabled(_answerEnabled);
+    await _audioController.setJudgeEnabled(_judgeEnabled);
     await _audioController.setAnswerSoundType(_answerSoundType);
     await _audioController.setBreakSoundType(_breakSoundType);
     await _audioController.setExSoundType(_exSoundType);
@@ -3084,6 +3315,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
         mapping: _timeMapping(chart),
         musicOffsetMs: _musicOffsetMs,
         answerOffsetMs: _soundOffsetMs,
+        judgeOffsetMs: _judgeOffsetMs,
       );
       if (current() && _showVideo) {
         await _syncVideo(_position.value, force: true);
@@ -3097,6 +3329,19 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
     await _transport.run(generation, (current) async {
       if (!mounted || !current()) return;
       await _audioController.setAnswerEnabled(enabled);
+      if (mounted && current()) {
+        setState(() => _answerReady = _audioController.answerAvailable);
+        _notifySettingsChanged();
+      }
+    });
+  }
+
+  Future<void> _setJudgeEnabled(bool enabled) async {
+    _updateSetting(() => _judgeEnabled = enabled);
+    final generation = _transport.generation;
+    await _transport.run(generation, (current) async {
+      if (!mounted || !current()) return;
+      await _audioController.setJudgeEnabled(enabled);
       if (mounted && current()) {
         setState(() => _answerReady = _audioController.answerAvailable);
         _notifySettingsChanged();
@@ -3171,12 +3416,29 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
 
   Future<void> _setMusicVolume(double value) async {
     _updateSetting(() => _musicVolume = value.clamp(0.0, 1.0).toDouble());
-    _audioController.setVolumes(music: _musicVolume, answer: _soundVolume);
+    _audioController.setVolumes(
+      music: _musicVolume,
+      answer: _soundVolume,
+      judge: _judgeVolume,
+    );
   }
 
   Future<void> _setSoundVolume(double value) async {
     _updateSetting(() => _soundVolume = value.clamp(0.0, 1.0).toDouble());
-    _audioController.setVolumes(music: _musicVolume, answer: _soundVolume);
+    _audioController.setVolumes(
+      music: _musicVolume,
+      answer: _soundVolume,
+      judge: _judgeVolume,
+    );
+  }
+
+  Future<void> _setJudgeVolume(double value) async {
+    _updateSetting(() => _judgeVolume = value.clamp(0.0, 1.0).toDouble());
+    _audioController.setVolumes(
+      music: _musicVolume,
+      answer: _soundVolume,
+      judge: _judgeVolume,
+    );
   }
 
   Future<void> _setAnswerSoundType(int type) async {
@@ -3248,15 +3510,22 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
     _updateSetting(() {
       _musicVolume = 0.8;
       _soundVolume = 0.5;
+      _judgeVolume = 0.5;
       _musicOffsetMs = 0;
       _soundOffsetMs = 0;
+      _judgeOffsetMs = 0;
       _answerEnabled = false;
+      _judgeEnabled = false;
       _answerSoundType = ChartPreviewAudioController.minAnswerSoundType;
       _breakSoundType = ChartPreviewAudioController.minBreakSoundType;
       _exSoundType = ChartPreviewAudioController.minExSoundType;
       _slideSoundType = ChartPreviewAudioController.minSlideSoundType;
     });
-    _audioController.setVolumes(music: _musicVolume, answer: _soundVolume);
+    _audioController.setVolumes(
+      music: _musicVolume,
+      answer: _soundVolume,
+      judge: _judgeVolume,
+    );
 
     final chart = _chart;
     if (chart == null) return;

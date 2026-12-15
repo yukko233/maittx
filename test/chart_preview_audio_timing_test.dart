@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:maittx/services/maimai/chart_engine/chart_answer_event.dart';
 import 'package:maittx/services/maimai/chart_engine/chart_answer_sounds.dart';
 import 'package:maittx/services/maimai/chart_engine/chart_preview_audio_controller.dart';
+import 'package:maittx/services/maimai/chart_engine/chart_sfx_track_renderer.dart';
 import 'package:maittx/services/maimai/chart_engine/chart_time_mapping.dart';
 import 'package:maittx/services/maimai/simai_chart_parser.dart';
 
@@ -223,6 +224,69 @@ void main() {
       expect(events[2].kinds, contains(ChartAnswerEventKind.holdTail));
       expect(events[2].kinds, contains(ChartAnswerEventKind.tap));
       expect(events[3].kinds, contains(ChartAnswerEventKind.touchHoldTail));
+      expect(events[3].sounds, {ChartAnswerSound.answerTick});
+    });
+
+    test('MajdataPlay 音符音效映射：EX Hold、Break 星头、无头滑条、Touch 烟花与绝赞滑条收尾', () {
+      const source = r'''
+&bpm=120
+&inote_5=(120){4}1hx[4:1],C1f,1b-5[4:1],1!-5[4:1],3>7[4:1]b,
+''';
+      final chart = SimaiChartParser().parse(source, 5);
+      final events = const ChartAnswerEventBuilder().build(chart);
+
+      // 2.0s: 1hx[4:1] 头应触发 EX 判定音（非普通 tap），2.5s 尾只触发 answerTick
+      final holdHead = events.firstWhere(
+        (e) => e.time == const Duration(milliseconds: 2000),
+      );
+      expect(holdHead.sounds, contains(ChartAnswerSound.ex));
+      expect(holdHead.sounds, isNot(contains(ChartAnswerSound.tap)));
+
+      // 2.5s: C1f（烟花 Touch）+ 1hx 尾 -> touch + hanabi + answerTick，不含 tap
+      final touchEv = events.firstWhere(
+        (e) => e.time == const Duration(milliseconds: 2500),
+      );
+      expect(
+        touchEv.sounds,
+        containsAll({
+          ChartAnswerSound.touch,
+          ChartAnswerSound.hanabi,
+          ChartAnswerSound.answerTick,
+        }),
+      );
+      expect(touchEv.sounds, isNot(contains(ChartAnswerSound.tap)));
+
+      // 3.0s: 1b-5[4:1] Break 星头 -> breakTap + breakNote + answerTick
+      final breakStar = events.firstWhere(
+        (e) => e.time == const Duration(milliseconds: 3000),
+      );
+      expect(
+        breakStar.sounds,
+        containsAll({
+          ChartAnswerSound.breakTap,
+          ChartAnswerSound.breakNote,
+          ChartAnswerSound.answerTick,
+        }),
+      );
+
+      // 4.0s: 1!-5[4:1] 无头滑条在 3.5s 无星头音，但在 4.0s 仍触发 slide 行进音
+      final headlessWhoosh = events.firstWhere(
+        (e) => e.time == const Duration(milliseconds: 4000),
+      );
+      expect(headlessWhoosh.sounds, contains(ChartAnswerSound.slide));
+
+      // 3>7[4:1]b：4.5s 起步只触发 breakSlide（不叠加普通 slide），5.0s 收尾触发 breakSlideEnd + breakNote
+      final breakSlideStart = events.firstWhere(
+        (e) => e.time == const Duration(milliseconds: 4500),
+      );
+      expect(breakSlideStart.sounds, {ChartAnswerSound.breakSlide});
+      final breakSlideFinish = events.firstWhere(
+        (e) => e.time == const Duration(milliseconds: 5000),
+      );
+      expect(
+        breakSlideFinish.sounds,
+        {ChartAnswerSound.breakSlideEnd, ChartAnswerSound.breakNote},
+      );
     });
 
     test('Simai 反引号延迟仍是独立的 1ms 事件', () {
@@ -272,6 +336,35 @@ void main() {
       expect(
         whooshes.first.sounds,
         contains(ChartAnswerSound.answerTick),
+      );
+    });
+
+    test('连续短间隔重叠滑条保留各自完整行进音事件且不按密集间距截断', () {
+      const source = r'''
+&bpm=180
+&inote_5=(180){8}3-7[8:1],7x<5-1>3[2:1],
+''';
+      final chart = SimaiChartParser().parse(source, 5);
+      final events = const ChartAnswerEventBuilder().build(chart);
+      final whooshIndexes = <int>[
+        for (var i = 0; i < events.length; i++)
+          if (events[i].kinds.contains(ChartAnswerEventKind.slideWhoosh)) i,
+      ];
+
+      expect(whooshIndexes, hasLength(2));
+      final first = events[whooshIndexes[0]];
+      final second = events[whooshIndexes[1]];
+      final gapMs = (second.time - first.time).inMicroseconds / 1000.0;
+      expect(gapMs, closeTo(166.67, 0.2));
+      expect(first.sounds, contains(ChartAnswerSound.slide));
+      expect(second.sounds, contains(ChartAnswerSound.slide));
+      expect(
+        ChartAnswerSchedule.tailLimit(
+          events: events,
+          index: whooshIndexes[0],
+          speed: 1,
+        ),
+        isNull,
       );
     });
 
@@ -348,18 +441,45 @@ void main() {
         ),
         [2, 3],
       );
+      // 低倍速 + 负正解音偏移：前瞻窗口按实际发声时刻（event.time + offsetMs）
+      // 判定上界，避免 0.25x 且 offset=-150ms 时因 event.time > horizon 全段漏音。
+      expect(
+        ChartAnswerSchedule.selectIndexes(
+          events: [_event(1200), _event(1280), _event(1500)],
+          chartPosition: const Duration(milliseconds: 1000),
+          throughChartPosition: const Duration(milliseconds: 1125),
+          offsetMs: -150,
+          alreadyScheduled: const {},
+          maxVoices: 16,
+        ),
+        [0],
+      );
+      // 极短间距（如 1ms Simai 反引号）保留最小有效尾音时长，避免把起音瞬态截哑。
+      expect(
+        ChartAnswerSchedule.tailLimit(
+          events: [_event(1000), _event(1001)],
+          index: 0,
+          speed: 1,
+        ),
+        ChartAnswerSchedule.minTailDuration,
+      );
     });
 
     test('已打包的正解音素材的瞬态位置与运行时正解音排程约定一致', () async {
       final paths = [
         for (final sound in ChartAnswerSounds.tap) sound.asset,
+        ChartAnswerSounds.breakTapAsset,
         for (final sound in ChartAnswerSounds.breaks) sound.asset,
         for (final sound in ChartAnswerSounds.ex) sound.asset,
         for (final sound in ChartAnswerSounds.slide) sound.asset,
         ChartAnswerSounds.breakSlideAsset,
+        ChartAnswerSounds.breakSlideEndAsset,
+        ChartAnswerSounds.touchAsset,
+        ChartAnswerSounds.hanabiAsset,
+        ChartAnswerSounds.touchHoldRiserAsset,
         ChartAnswerSounds.answerTickAsset,
       ];
-      expect(paths.length, 6);
+      expect(paths.length, 11);
       for (final path in paths) {
         final asset = await rootBundle.load(path);
         final firstTransientMs = _firstTransientMs(asset);
@@ -369,6 +489,216 @@ void main() {
           reason: '$path 的首个瞬态必须位于音频头部（无 50ms 前导静音）',
         );
       }
+    });
+  });
+
+  group('ChartSfxTrackRenderer 流式混音器', () {
+    test('能正确解码内置 WAV 素材并输出 48kHz 立体声 PCM', () async {
+      for (final path in [
+        ChartAnswerSounds.answerTickAsset,
+        ChartAnswerSounds.slide.first.asset,
+        ChartAnswerSounds.touchAsset,
+        ChartAnswerSounds.breakSlideAsset,
+      ]) {
+        final data = await rootBundle.load(path);
+        final pcm = ChartSfxPcm.decodeWav(
+          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+        );
+        expect(pcm, isNotNull, reason: '$path 解码失败');
+        expect(pcm!.sampleRate, ChartSfxTrackRenderer.defaultSampleRate);
+        expect(pcm.frameCount, greaterThan(0));
+      }
+    });
+
+    test('连续 167ms 重叠滑条在切换边界平滑淡出且无硬截断与削波', () {
+      // 模拟恒定 0.8 直流电平的持续滑条素材，验证 167ms 重触发时不会出现 0.8->0 的硬跳变
+      const clipFrames = 24000; // 500ms @ 48kHz
+      final dcSamples = Float32List(clipFrames * 2);
+      for (var i = 0; i < dcSamples.length; i++) {
+        dcSamples[i] = 0.8;
+      }
+      final slidePcm = ChartSfxPcm(samples: dcSamples, sampleRate: 48000);
+
+      final events = [
+        ChartAnswerEvent(
+          time: const Duration(milliseconds: 100),
+          kinds: const {ChartAnswerEventKind.slideWhoosh},
+        ),
+        ChartAnswerEvent(
+          time: const Duration(milliseconds: 267),
+          kinds: const {ChartAnswerEventKind.slideWhoosh},
+        ),
+      ];
+      final renderer = ChartSfxTrackRenderer(
+        events: events,
+        clips: {ChartAnswerSound.slide: slidePcm},
+        startChartTime: Duration.zero,
+        speed: 1.0,
+        answerOffsetMs: 0,
+      );
+
+      final out = Float32List(48000 * 2); // 1s
+      renderer.renderF32(0, 48000, out);
+
+      // 第二个滑条触发点（267ms = 12816 帧）后 15ms（720 帧）内逐步回落至单条音量 0.8，
+      // 不会叠加翻倍到 1.6，也不会突然跌到 0。
+      final boundaryFrame = (0.267 * 48000).round();
+      final peak = out.fold<double>(0, (m, v) => v.abs() > m ? v.abs() : m);
+      expect(peak, lessThanOrEqualTo(0.98));
+      // 切点前稳定在 0.8
+      expect(out[(boundaryFrame - 10) * 2], closeTo(0.8, 0.01));
+      // 15ms 淡出结束后（+800 帧）恢复为单条滑条电平 0.8（第一条已完全淡出）
+      expect(out[(boundaryFrame + 800) * 2], closeTo(0.8, 0.01));
+    });
+
+    test('多音轨高能和弦经软限幅不超出 [-0.98, 0.98]', () {
+      final loud = ChartSfxPcm(
+        samples: Float32List.fromList(List<double>.filled(2000, 0.9)),
+        sampleRate: 48000,
+      );
+      final events = [
+        ChartAnswerEvent(
+          time: Duration.zero,
+          kinds: const {
+            ChartAnswerEventKind.tap,
+            ChartAnswerEventKind.exTap,
+            ChartAnswerEventKind.breakNote,
+            ChartAnswerEventKind.slideWhoosh,
+            ChartAnswerEventKind.hanabi,
+          },
+        ),
+      ];
+      final renderer = ChartSfxTrackRenderer(
+        events: events,
+        clips: {
+          for (final sound in ChartAnswerSound.values) sound: loud,
+        },
+        startChartTime: Duration.zero,
+        speed: 1.0,
+        answerOffsetMs: 0,
+      );
+      final out = Float32List(2000);
+      renderer.renderF32(0, 1000, out);
+      for (final sample in out) {
+        expect(sample.abs(), lessThan(0.98));
+      }
+      expect(out[0], greaterThan(0.90));
+    });
+
+    test('0.5x 变速时起音对齐输出时间轴且素材保持 1.0x 原速长度', () {
+      const clipFrames = 480; // 10ms @ 48kHz
+      final pulse = ChartSfxPcm(
+        samples: Float32List.fromList(List<double>.filled(clipFrames * 2, 0.5)),
+        sampleRate: 48000,
+      );
+      final renderer = ChartSfxTrackRenderer(
+        events: [_event(200)], // 谱面 200ms -> 0.5x 输出 400ms (19200 帧)
+        clips: {ChartAnswerSound.tap: pulse},
+        startChartTime: Duration.zero,
+        speed: 0.5,
+        answerOffsetMs: 0,
+      );
+      final out = Float32List(24000 * 2); // 500ms
+      renderer.renderF32(0, 24000, out);
+      expect(out[19199 * 2], 0.0);
+      expect(out[19200 * 2], closeTo(0.5, 0.001));
+      expect(out[(19200 + clipFrames - 1) * 2], closeTo(0.5, 0.001));
+      expect(out[(19200 + clipFrames) * 2], 0.0);
+    });
+
+    test('TouchHold 上升音在持续区间内播放并在松手后 15ms 淡出', () {
+      final riser = ChartSfxPcm(
+        samples: Float32List.fromList(List<double>.filled(4800 * 2, 0.4)),
+        sampleRate: 48000,
+      );
+      final renderer = ChartSfxTrackRenderer(
+        events: const [],
+        touchHoldSpans: const [
+          ChartTouchHoldSpan(
+            start: Duration(milliseconds: 100),
+            end: Duration(milliseconds: 300),
+          ),
+        ],
+        clips: {ChartAnswerSound.touchHoldRiser: riser},
+        startChartTime: Duration.zero,
+        speed: 1.0,
+        answerOffsetMs: 0,
+      );
+      final out = Float32List(20000 * 2);
+      renderer.renderF32(0, 20000, out);
+      expect(out[4799 * 2], 0.0); // < 100ms
+      expect(out[4800 * 2], closeTo(0.4, 0.001)); // 100ms
+      expect(out[14399 * 2], closeTo(0.4, 0.001)); // 300ms
+      expect(out[(14400 + 360) * 2], closeTo(0.2, 0.02)); // 淡出中点
+      expect(out[(14400 + 720) * 2], 0.0); // 15ms 淡出结束
+    });
+
+    test('正解音轨与击打音轨独立混音并支持各自偏移', () {
+      const source = r'''
+&bpm=120
+&inote_5=(120){4}1h[4:1],3-7[4:1],
+''';
+      final chart = SimaiChartParser().parse(source, 5);
+      final events = const ChartAnswerEventBuilder().build(chart);
+      final answerClip = ChartSfxPcm(
+        sampleRate: 48000,
+        samples: Float32List.fromList(List<double>.filled(240 * 2, 0.3)),
+      );
+      final tapClip = ChartSfxPcm(
+        sampleRate: 48000,
+        samples: Float32List.fromList(List<double>.filled(240 * 2, 0.5)),
+      );
+      final slideClip = ChartSfxPcm(
+        sampleRate: 48000,
+        samples: Float32List.fromList(List<double>.filled(240 * 2, 0.25)),
+      );
+
+      // 正解音轨（判定/滑条/触摸）不含 answerTick，偏移 -25ms；
+      // 击打音轨（节拍引导滴答）仅含 answerTick，偏移 +50ms。
+      // 事件时刻（leadIn=2.0s）：
+      // - 2.0s: 1h[4:1] 头（tap + answerTick）
+      // - 2.5s: 1h[4:1] 尾（answerTick）+ 3-7 星头（tap + answerTick）
+      // - 3.0s: 3-7 滑条起步（纯 slide，不含 answerTick）
+      final guideOnly = ChartSfxTrackRenderer(
+        events: events,
+        touchHoldSpans: const [],
+        clips: {ChartAnswerSound.answerTick: answerClip},
+        startChartTime: const Duration(milliseconds: 1900),
+        speed: 1.0,
+        answerOffsetMs: 50,
+      );
+      final answerJudgeOnly = ChartSfxTrackRenderer(
+        events: events,
+        touchHoldSpans: const [],
+        clips: {
+          ChartAnswerSound.tap: tapClip,
+          ChartAnswerSound.slide: slideClip,
+        },
+        startChartTime: const Duration(milliseconds: 1900),
+        speed: 1.0,
+        answerOffsetMs: -25,
+      );
+
+      // 渲染 1.9s..3.2s（1.3s = 62400 帧）
+      const totalFrames = 62400;
+      final guideBuf = Float32List(totalFrames * 2);
+      final answerJudgeBuf = Float32List(totalFrames * 2);
+      guideOnly.renderF32(0, totalFrames, guideBuf);
+      answerJudgeOnly.renderF32(0, totalFrames, answerJudgeBuf);
+
+      // 1h 头在 2.0s：
+      // - guideOnly（击打引导音）在 2.05s（距 1.9s = 150ms = 7200 帧）出声，0.3；
+      // - answerJudgeOnly（正解判定音）在 1.975s（距 1.9s = 75ms = 3600 帧）出声，0.5。
+      expect(guideBuf[3600 * 2], 0.0);
+      expect(guideBuf[7200 * 2], closeTo(0.3, 0.001));
+      expect(answerJudgeBuf[3600 * 2], closeTo(0.5, 0.001));
+      expect(answerJudgeBuf[7200 * 2], 0.0);
+
+      // 3-7 滑条起步在 3.0s（纯 slide）：
+      // - guideOnly（击打引导音）在 3.05s（距 1.9s = 1150ms = 55200 帧）完全静音；
+      // - answerJudgeOnly（正解判定音）在 2.975s（距 1.9s = 1075ms = 51600 帧）出声 0.25。
+      expect(guideBuf[55200 * 2], 0.0);
+      expect(answerJudgeBuf[51600 * 2], closeTo(0.25, 0.001));
     });
   });
 }
