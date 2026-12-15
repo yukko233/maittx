@@ -90,6 +90,7 @@ class _PlateProgressPageState extends State<PlateProgressPage>
     GameVersion("DX2024", "maimaidx_2024.png", "DX2024(双、宴)"),
     GameVersion("DX2025", "maimaidx_2025.png", "DX2025(镜)"),
     GameVersion("DX2026", "maimaidx_2026.png", "DX2026(彩)"),
+    GameVersion("DX2027", "maimaidx_2027.png", "DX2027(丸、廻)"),
   ];
 
   @override
