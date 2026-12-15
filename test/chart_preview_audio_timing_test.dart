@@ -9,6 +9,41 @@ import 'package:maittx/services/maimai/chart_engine/chart_time_mapping.dart';
 import 'package:maittx/services/maimai/simai_chart_parser.dart';
 
 void main() {
+  test('切换音色时保留已过判定点的延迟音，不重复已混音的提前音', () {
+    final queue = ChartAnswerQueue()
+      ..record(0, const Duration(milliseconds: 850))
+      ..record(1, const Duration(milliseconds: 1100));
+    const now = Duration(milliseconds: 1020);
+    final replacing = queue.cancelPending(now);
+    expect(
+      ChartAnswerSchedule.selectIndexes(
+        events: [_event(950), _event(1000), _event(1200)],
+        chartPosition: now,
+        throughChartPosition: const Duration(milliseconds: 1500),
+        offsetMs: 100,
+        alreadyScheduled: queue.scheduled,
+        replacing: replacing,
+        maxVoices: 8,
+      ),
+      [1, 2],
+    );
+  });
+
+  test('live edits only replace hits beyond the mixer cursor', () {
+    final queue = ChartAnswerQueue()
+      ..record(0, const Duration(milliseconds: 800))
+      ..record(1, const Duration(milliseconds: 900))
+      ..record(2, const Duration(milliseconds: 1000));
+    expect(queue.cancelPending(const Duration(milliseconds: 900)), {2});
+    expect(queue.scheduled, {0, 1});
+    queue.record(2, const Duration(milliseconds: 950));
+    queue.advance(const Duration(milliseconds: 960));
+    expect(queue.cancelPending(const Duration(milliseconds: 970)), isEmpty);
+    expect(queue.scheduled, {0, 1, 2});
+    queue.clear();
+    expect(queue.scheduled, isEmpty);
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('谱面与音乐时间轴', () {

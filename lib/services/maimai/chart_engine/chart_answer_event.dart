@@ -199,6 +199,35 @@ class ChartAnswerEventBuilder {
   }
 }
 
+/// Engine timestamps are fixed at enqueue time. Changing offset or speed
+/// must not move an already mixed hit back into the pending queue.
+class ChartAnswerQueue {
+  final Set<int> scheduled = {};
+  final Map<int, Duration> _pending = {};
+
+  void record(int index, Duration engineTime) {
+    scheduled.add(index);
+    _pending[index] = engineTime;
+  }
+
+  void advance(Duration mixerTime) {
+    _pending.removeWhere((_, at) => at <= mixerTime);
+  }
+
+  Set<int> cancelPending(Duration mixerTime) {
+    advance(mixerTime);
+    final cancelled = _pending.keys.toSet();
+    scheduled.removeAll(cancelled);
+    _pending.clear();
+    return cancelled;
+  }
+
+  void clear() {
+    scheduled.clear();
+    _pending.clear();
+  }
+}
+
 class ChartAnswerSchedule {
   const ChartAnswerSchedule._();
 
@@ -233,6 +262,7 @@ class ChartAnswerSchedule {
     required Duration throughChartPosition,
     required int offsetMs,
     required Set<int> alreadyScheduled,
+    Set<int> replacing = const {},
     required int maxVoices,
   }) {
     if (maxVoices <= 0 || throughChartPosition <= chartPosition) {
@@ -242,9 +272,10 @@ class ChartAnswerSchedule {
     for (var index = 0; index < events.length; index++) {
       final event = events[index];
       if (event.time > throughChartPosition) break;
-      if (alreadyScheduled.contains(index) || event.time <= chartPosition) {
-        continue;
-      }
+      if (alreadyScheduled.contains(index)) continue;
+      // A delayed hit can still be pending after its judgment time. Only
+      // requeue such hits during a live edit, never when seeking past them.
+      if (event.time <= chartPosition && !replacing.contains(index)) continue;
       if (sourceStartTime(event, offsetMs) <= chartPosition) continue;
       result.add(index);
       if (result.length == maxVoices) break;

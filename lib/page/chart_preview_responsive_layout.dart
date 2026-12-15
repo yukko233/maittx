@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 enum ChartPreviewLayoutMode { tablet, desktop }
 
 /// Responsive shell for the chart stage and its supporting information.
-/// Phone portrait keeps using the established layout in ChartPreviewPage.
 class ChartPreviewResponsiveLayout extends StatelessWidget {
   const ChartPreviewResponsiveLayout({
     super.key,
@@ -40,7 +39,29 @@ class ChartPreviewResponsiveLayout extends StatelessWidget {
       builder: (context, constraints) {
         final size = constraints.biggest;
         if (fullscreen && !controlsVisible) {
-          return _StageViewport(stage: stage, padding: 0);
+          return Center(
+            child: SizedBox.square(
+              key: stageKey,
+              dimension: size.shortestSide,
+              child: stage,
+            ),
+          );
+        }
+        if (size.width < 600) {
+          return SingleChildScrollView(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: size.height),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  AspectRatio(key: stageKey, aspectRatio: 1, child: stage),
+                  if (!fullscreen)
+                    KeyedSubtree(key: summaryKey, child: summary),
+                  SafeArea(key: controlsKey, top: false, child: controls),
+                ],
+              ),
+            ),
+          );
         }
         return switch (modeFor(size)) {
           ChartPreviewLayoutMode.desktop => _DesktopChartPreviewLayout(
@@ -62,38 +83,6 @@ class ChartPreviewResponsiveLayout extends StatelessWidget {
                     controls: controls,
                   ),
         };
-      },
-    );
-  }
-}
-
-class _StageViewport extends StatelessWidget {
-  const _StageViewport({required this.stage, required this.padding});
-
-  final Widget stage;
-  final double padding;
-
-  @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final side = math.max(
-          0.0,
-          math.min(
-            constraints.maxWidth - padding * 2,
-            constraints.maxHeight - padding * 2,
-          ),
-        );
-        return Center(
-          child: SizedBox.square(
-            key: ChartPreviewResponsiveLayout.stageKey,
-            dimension: side,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(padding == 0 ? 0 : 14),
-              child: stage,
-            ),
-          ),
-        );
       },
     );
   }
@@ -194,60 +183,44 @@ class _TabletChartPreviewLayout extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final stageSide = math.min(
-          constraints.maxWidth - 32,
-          math.min(640.0, math.max(320.0, constraints.maxHeight * 0.56)),
-        );
-        return CustomScrollView(
-          slivers: [
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-              sliver: SliverToBoxAdapter(
-                child: Center(
-                  child: SizedBox.square(
-                    key: ChartPreviewResponsiveLayout.stageKey,
-                    dimension: stageSide,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(14),
-                      child: stage,
-                    ),
-                  ),
+    return CustomScrollView(
+      slivers: [
+        SliverToBoxAdapter(
+          child: AspectRatio(
+            key: ChartPreviewResponsiveLayout.stageKey,
+            aspectRatio: 1,
+            child: stage,
+          ),
+        ),
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+          sliver: SliverToBoxAdapter(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 760),
+                child: _Panel(
+                  key: ChartPreviewResponsiveLayout.summaryKey,
+                  child: summary,
                 ),
               ),
             ),
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-              sliver: SliverToBoxAdapter(
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 760),
-                    child: _Panel(
-                      key: ChartPreviewResponsiveLayout.summaryKey,
-                      child: summary,
-                    ),
-                  ),
+          ),
+        ),
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          sliver: SliverToBoxAdapter(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 760),
+                child: _Panel(
+                  key: ChartPreviewResponsiveLayout.controlsKey,
+                  child: controls,
                 ),
               ),
             ),
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-              sliver: SliverToBoxAdapter(
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 760),
-                    child: _Panel(
-                      key: ChartPreviewResponsiveLayout.controlsKey,
-                      child: controls,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        );
-      },
+          ),
+        ),
+      ],
     );
   }
 }
@@ -267,10 +240,17 @@ class _FullscreenPortraitChartPreviewLayout extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final panelHeight = math.min(330.0, constraints.maxHeight * 0.38);
-        return Column(
+        final remaining = constraints.maxHeight - constraints.maxWidth;
+        final panelHeight = remaining.clamp(180.0, 330.0);
+        final content = Column(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
           children: [
-            Expanded(child: _StageViewport(stage: stage, padding: 8)),
+            AspectRatio(
+              key: ChartPreviewResponsiveLayout.stageKey,
+              aspectRatio: 1,
+              child: stage,
+            ),
             SizedBox(
               height: panelHeight,
               child: DecoratedBox(
@@ -301,6 +281,9 @@ class _FullscreenPortraitChartPreviewLayout extends StatelessWidget {
             ),
           ],
         );
+        return remaining < panelHeight
+            ? SingleChildScrollView(child: content)
+            : content;
       },
     );
   }

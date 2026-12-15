@@ -26,8 +26,56 @@ void main() {
     );
   });
 
+  for (final size in const [Size(320, 480), Size(392.5, 851), Size(430, 960)]) {
+    testWidgets(
+      'phone stage fills width and controls remain reachable at $size',
+      (tester) async {
+        tester.view.devicePixelRatio = 2.75;
+        tester.view.physicalSize = size * tester.view.devicePixelRatio;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        for (final fullscreen in [false, true]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: ChartPreviewResponsiveLayout(
+                  fullscreen: fullscreen,
+                  controlsVisible: true,
+                  stage: const ColoredBox(color: Colors.black),
+                  summary: const SizedBox(height: 150),
+                  controls: const SizedBox(
+                    height: 200,
+                    child: Center(child: Text('play')),
+                  ),
+                ),
+              ),
+            ),
+          );
+          final stage = tester.getRect(
+            find.byKey(ChartPreviewResponsiveLayout.stageKey),
+          );
+          expect(stage.size, Size.square(size.width));
+          expect(
+            tester
+                .getTopLeft(
+                  find.byKey(ChartPreviewResponsiveLayout.controlsKey),
+                )
+                .dy,
+            greaterThanOrEqualTo(stage.bottom),
+          );
+          await tester.ensureVisible(find.text('play'));
+          await tester.pumpAndSettle();
+          expect(find.text('play').hitTestable(), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        }
+      },
+    );
+  }
+
   for (final size in const [
+    Size(600, 840),
     Size(600, 900),
+    Size(673.5, 1512.25),
     Size(768, 1024),
     Size(1000, 1000),
     Size(1024, 768),
@@ -72,14 +120,26 @@ void main() {
       expect(stage.width, closeTo(stage.height, 0.01));
       expect(stage.width, lessThanOrEqualTo(size.height));
 
+      final mode = ChartPreviewResponsiveLayout.modeFor(size);
+      if (mode == ChartPreviewLayoutMode.tablet) {
+        await tester.drag(find.byType(Scrollable).first, const Offset(0, -180));
+        await tester.pumpAndSettle();
+      }
       final summary = tester.getRect(
         find.byKey(ChartPreviewResponsiveLayout.summaryKey),
       );
-      final mode = ChartPreviewResponsiveLayout.modeFor(size);
       if (mode == ChartPreviewLayoutMode.desktop) {
         expect(stage.right, lessThan(summary.left));
       } else {
-        expect(summary.top, greaterThan(stage.bottom));
+        expect(stage.width, size.width);
+        final currentStage = tester.getRect(
+          find.byKey(ChartPreviewResponsiveLayout.stageKey),
+        );
+        expect(summary.top, greaterThan(currentStage.bottom));
+        await tester.ensureVisible(
+          find.byKey(ChartPreviewResponsiveLayout.controlsKey),
+        );
+        await tester.pumpAndSettle();
       }
 
       final scrollables = find.byType(Scrollable);
@@ -148,6 +208,7 @@ void main() {
       final controls = tester.getRect(
         find.byKey(ChartPreviewResponsiveLayout.controlsKey),
       );
+      expect(stage.width, 768);
       expect(stage.bottom, lessThanOrEqualTo(controls.top));
       await tester.drag(
         find.descendant(

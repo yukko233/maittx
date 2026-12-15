@@ -68,7 +68,7 @@ class ChartPreviewAudioController {
   /// Active scheduled voices; one event may own several voices because
   /// distinct note kinds play distinct answer sounds at the same timestamp.
   final Map<int, List<SoundHandle>> _answerHandles = {};
-  final Set<int> _scheduledEventIndices = {};
+  final _answerQueue = ChartAnswerQueue();
 
   PreviewAudioPhase _phase = PreviewAudioPhase.loading;
   PreviewClockSource _clockSource = PreviewClockSource.frozen;
@@ -885,7 +885,7 @@ class ChartPreviewAudioController {
         }
         debugPrint(
           '正解音voice统计: active=${_engine.isInitialized ? _engine.getActiveVoiceCount() : -1} '
-          'pending=$pending events=${_scheduledEventIndices.length}',
+          'pending=$pending events=${_answerQueue.scheduled.length}',
         );
       }
     });
@@ -903,15 +903,21 @@ class ChartPreviewAudioController {
 
   Future<void> _rescheduleAnswers() async {
     if (!_audioAvailable || !_engine.isInitialized) return;
-    await _cancelAnswerVoices();
-    if (_answerEnabled &&
-        (_phase == PreviewAudioPhase.playing ||
-            _phase == PreviewAudioPhase.starting)) {
-      _scheduleAnswerEvents();
+    final cancelled = _answerQueue.cancelPending(_engine.getEngineTime());
+    final handles = <SoundHandle>{
+      for (final index in cancelled) ...?_answerHandles.remove(index),
+    };
+    _channelHandles.removeWhere((_, handle) => handles.contains(handle));
+    _channelTimes.removeWhere((sound, _) => !_channelHandles.containsKey(sound));
+    // SoLoud issues the native stop synchronously. Waiting for its completion
+    // callbacks here can leave the next 300 ms of dense notes unscheduled.
+    for (final handle in handles) {
+      unawaited(_stopHandle(handle));
     }
+    _scheduleAnswerEvents(replacing: cancelled);
   }
 
-  void _scheduleAnswerEvents() {
+  void _scheduleAnswerEvents({Set<int> replacing = const {}}) {
     if (!_answerEnabled ||
         !_audioAvailable ||
         !_engine.isInitialized ||
@@ -921,6 +927,7 @@ class ChartPreviewAudioController {
     }
     if (!answerAvailable) return;
 
+    _answerQueue.advance(_engine.getEngineTime());
     _answerHandles.removeWhere((index, handles) {
       handles.removeWhere((handle) => !_engine.getIsValidVoiceHandle(handle));
       return handles.isEmpty;
@@ -968,7 +975,8 @@ class ChartPreviewAudioController {
       chartPosition: outputChart,
       throughChartPosition: horizon,
       offsetMs: _answerOffsetMs,
-      alreadyScheduled: _scheduledEventIndices,
+      alreadyScheduled: _answerQueue.scheduled,
+      replacing: replacing,
       maxVoices: _maxPendingAnswerVoices - pendingVoices,
     );
     for (final index in eligible) {
@@ -1032,7 +1040,7 @@ class ChartPreviewAudioController {
         }
       }
       if (handles.isNotEmpty) {
-        _scheduledEventIndices.add(index);
+        _answerQueue.record(index, scheduledAt);
         _answerHandles[index] = handles;
       }
     }
@@ -1041,7 +1049,7 @@ class ChartPreviewAudioController {
   Future<void> _cancelAnswerVoices() async {
     final handles = _answerHandles.values.expand((list) => list).toList();
     _answerHandles.clear();
-    _scheduledEventIndices.clear();
+    _answerQueue.clear();
     _channelHandles.clear();
     _channelTimes.clear();
     await Future.wait(handles.map(_stopHandle));
@@ -1129,7 +1137,7 @@ class ChartPreviewAudioController {
     _musicHandle = null;
     _clockHandle = null;
     _answerHandles.clear();
-    _scheduledEventIndices.clear();
+    _answerQueue.clear();
     _events = const [];
     _clock.clear();
     _musicLength = Duration.zero;

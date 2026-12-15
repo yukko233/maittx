@@ -24,7 +24,6 @@ class ChartPreviewSettingsDelegate {
   final bool showFps;
   final bool showVideo;
   final bool showCover;
-  final bool videoLoading;
   final String? videoError;
   final String videoServer;
   final double musicVolume;
@@ -83,7 +82,6 @@ class ChartPreviewSettingsDelegate {
     required this.showFps,
     required this.showVideo,
     required this.showCover,
-    required this.videoLoading,
     required this.videoError,
     required this.videoServer,
     required this.musicVolume,
@@ -516,11 +514,6 @@ class ChartPreviewSettingsContent extends StatelessWidget {
         choices: const {'cover': '封面', 'video': '视频', 'none': '纯黑'},
         onChanged: delegate.onBackgroundModeChanged,
       ),
-      if (delegate.videoLoading)
-        const Padding(
-          padding: EdgeInsets.symmetric(vertical: 4),
-          child: LinearProgressIndicator(minHeight: 2),
-        ),
       if (delegate.videoError != null)
         Text(
           delegate.videoError!,

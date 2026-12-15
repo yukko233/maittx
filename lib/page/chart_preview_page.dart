@@ -70,13 +70,8 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
   SimaiChart? _chart;
   String? _error;
   bool _loading = true;
-  int _chartLoadElapsedSec = 0;
   int _chartLoadAttempt = 0;
-  Timer? _chartLoadTimer;
   bool _playing = false;
-  bool _audioLoading = false;
-  bool _audioSlow = false;
-  Timer? _audioSlowTimer;
   bool _audioReady = false;
   bool _audioFailed = false;
   Future<void>? _audioLoadFuture;
@@ -129,9 +124,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
   bool _captureBoundaryVisible = false;
   String _videoServer = 'https://maimai-video.lxns.net/';
   bool _videoLoading = false;
-  bool _videoSlow = false;
   bool _videoBuffering = false;
-  Timer? _videoSlowTimer;
   Timer? _videoBufferingTimer;
   String? _videoError;
   String? _videoSource;
@@ -371,26 +364,8 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
     }
   }
 
-  void _startChartLoadTimer() {
-    _chartLoadTimer?.cancel();
-    _chartLoadElapsedSec = 0;
-    _chartLoadTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!mounted || !_loading) {
-        timer.cancel();
-        return;
-      }
-      setState(() => _chartLoadElapsedSec++);
-    });
-  }
-
-  void _stopChartLoadTimer() {
-    _chartLoadTimer?.cancel();
-    _chartLoadTimer = null;
-  }
-
   Future<void> _load() async {
     final attempt = ++_chartLoadAttempt;
-    _startChartLoadTimer();
     try {
       final request = ChartPreviewRequest.fromSong(
         widget.song,
@@ -399,20 +374,17 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
       final text = await _service.loadChart(request);
       final chart = _parser.parse(text, request.inoteNumber);
       if (!mounted || attempt != _chartLoadAttempt) return;
-      _stopChartLoadTimer();
       setState(() {
         _chartId = request.chartId;
         _rawChartText = text;
         _selectedDifficultyLabel = request.difficultyLabel;
         _chart = chart;
         _loading = false;
-        _chartLoadElapsedSec = 0;
       });
       _audioLoadFuture = _loadAudio(request.musicUrl);
       if (_showVideo) unawaited(_loadVideo());
     } catch (error) {
       if (!mounted || attempt != _chartLoadAttempt) return;
-      _stopChartLoadTimer();
       setState(() {
         _error = error.toString();
         _loading = false;
@@ -421,17 +393,6 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
   }
 
   Future<void> _loadAudio(String url) async {
-    _audioSlowTimer?.cancel();
-    if (mounted) {
-      setState(() {
-        _audioLoading = true;
-        _audioSlow = false;
-      });
-    }
-    _audioSlowTimer = Timer(const Duration(milliseconds: 2200), () {
-      if (!mounted || !_audioLoading) return;
-      setState(() => _audioSlow = true);
-    });
     try {
       final chart = _chart;
       if (chart == null) return;
@@ -451,10 +412,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
         slideSoundType: _slideSoundType,
       );
       if (!mounted) return;
-      _audioSlowTimer?.cancel();
       setState(() {
-        _audioLoading = false;
-        _audioSlow = false;
         _audioReady = _audioController.audioAvailable;
         _audioFailed = !_audioController.audioAvailable;
         _answerReady = _audioController.answerAvailable;
@@ -464,10 +422,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
       debugPrint('谱面预览音乐加载失败: $url, $error');
       debugPrintStack(label: '谱面预览音乐加载堆栈', stackTrace: stackTrace);
       if (!mounted) return;
-      _audioSlowTimer?.cancel();
       setState(() {
-        _audioLoading = false;
-        _audioSlow = false;
         _audioFailed = true;
         _audioReady = false;
         _playing = false;
@@ -534,19 +489,13 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
     }
     await _disposeVideo();
     if (!mounted || !_showVideo) return;
-    _videoSlowTimer?.cancel();
     setState(() {
       _videoLoading = true;
-      _videoSlow = false;
       _videoBuffering = false;
       _videoError = null;
       _videoSource = url;
     });
     _notifySettingsChanged();
-    _videoSlowTimer = Timer(const Duration(milliseconds: 2000), () {
-      if (!mounted || !_videoLoading) return;
-      setState(() => _videoSlow = true);
-    });
     // 背景视频不承担音频。mixWithOthers 会让 Android 的 ExoPlayer 不抢
     // 音频焦点，否则即便视频音量为 0 也会暂停 just_audio 的谱面音乐。
     final controller = VideoPlayerController.networkUrl(
@@ -565,10 +514,8 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
         return;
       }
       controller.addListener(_onVideoControllerChanged);
-      _videoSlowTimer?.cancel();
       setState(() {
         _videoLoading = false;
-        _videoSlow = false;
       });
       _notifySettingsChanged();
       await _syncVideo(_position.value, force: true);
@@ -577,18 +524,13 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
       await controller.dispose();
       if (_videoPlayer == controller) _videoPlayer = null;
       if (!mounted) return;
-      _videoSlowTimer?.cancel();
       final isTimeout = error is TimeoutException;
       setState(() {
         _videoLoading = false;
-        _videoSlow = false;
         _videoBuffering = false;
-        _videoError = isTimeout ? '背景视频加载超时，网络较慢' : '背景视频加载失败';
+        _videoError = isTimeout ? '背景视频加载超时' : '背景视频加载失败';
       });
       _notifySettingsChanged();
-      if (isTimeout) {
-        _showToast('背景视频加载超时，可在设置中切回封面');
-      }
     }
   }
 
@@ -622,8 +564,6 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
 
   Future<void> _disposeVideo() async {
     final controller = _videoPlayer;
-    _videoSlowTimer?.cancel();
-    _videoSlowTimer = null;
     _videoBufferingTimer?.cancel();
     _videoBufferingTimer = null;
     _videoSyncGeneration++;
@@ -633,7 +573,6 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
     _lastVideoAutoSeekAt = null;
     _lastVideoRateUpdateAt = null;
     _videoLoading = false;
-    _videoSlow = false;
     _videoBuffering = false;
     if (controller != null) {
       controller.removeListener(_onVideoControllerChanged);
@@ -1207,24 +1146,16 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
     if (chart == null || chart.duration <= 0) return;
     final next = _abLoop.toggleAt(_position.value, chart.duration);
     setState(() => _abLoop = next);
-    if (next.isPendingEnd) {
-      _showToast('已设 A 点 ${_formatTime(next.start!)}，再次点击设 B 点');
-    } else if (next.isActive) {
-      _showToast(
-        '已开启 A-B 循环 ${_formatTime(next.start!)} – ${_formatTime(next.end!)}',
-      );
+    if (next.isActive) {
       if (_position.value < next.start! || _position.value >= next.end! - 0.05) {
         unawaited(_seekTo(next.start!));
       }
-    } else {
-      _showToast('已清除 A-B 循环');
     }
   }
 
   void _clearAbLoop() {
     if (!_abLoop.hasStart) return;
     setState(() => _abLoop = ChartAbLoopState.off);
-    _showToast('已清除 A-B 循环');
   }
 
   Future<void> _setSpeed(double value) async {
@@ -1276,9 +1207,6 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
     _fullscreenControlsTimer?.cancel();
     _speedUpdateTimer?.cancel();
     _offsetUpdateTimer?.cancel();
-    _chartLoadTimer?.cancel();
-    _audioSlowTimer?.cancel();
-    _videoSlowTimer?.cancel();
     _videoBufferingTimer?.cancel();
     _renderCache.clear();
     _settingsRevision.dispose();
@@ -2082,198 +2010,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
 
   Widget _buildBody() {
     if (_loading) {
-      final isSlow = _chartLoadElapsedSec >= 3;
-      final canManualRetry = _chartLoadElapsedSec >= 8;
-      final scheme = Theme.of(context).colorScheme;
-      final statusTitle = isSlow
-          ? '当前网络较慢，正在努力拉取谱面…'
-          : '正在加载谱面与音频…';
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 328),
-            child: Container(
-              padding: const EdgeInsets.fromLTRB(22, 24, 22, 20),
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [Color(0xFF222436), Color(0xFF171926)],
-                ),
-                borderRadius: BorderRadius.circular(22),
-                border: Border.all(
-                  color: isSlow
-                      ? const Color(0x66FBBF24)
-                      : Colors.white.withValues(alpha: 0.12),
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.45),
-                    blurRadius: 24,
-                    offset: const Offset(0, 12),
-                  ),
-                ],
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(3),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(
-                        color: scheme.primary.withValues(alpha: 0.35),
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: scheme.primary.withValues(alpha: 0.18),
-                          blurRadius: 18,
-                          spreadRadius: 1,
-                        ),
-                      ],
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(14),
-                      child: SizedBox.square(
-                        dimension: 92,
-                        child: CachedCoverImage(
-                          imageUrl: widget.song.imageUrl,
-                          fit: BoxFit.cover,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    widget.song.title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 15.5,
-                      fontWeight: FontWeight.w700,
-                      height: 1.3,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 11,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: scheme.primaryContainer.withValues(alpha: 0.65),
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: scheme.primary.withValues(alpha: 0.4),
-                      ),
-                    ),
-                    child: Text(
-                      widget.difficulty.label,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(999),
-                    child: LinearProgressIndicator(
-                      minHeight: 4,
-                      backgroundColor: Colors.white12,
-                      color: isSlow ? const Color(0xFFFBBF24) : scheme.primary,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 240),
-                    child: Row(
-                      key: ValueKey(isSlow),
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          isSlow
-                              ? Icons.wifi_tethering_error_rounded
-                              : Icons.cloud_download_outlined,
-                          size: 15,
-                          color: isSlow
-                              ? const Color(0xFFFBBF24)
-                              : Colors.white60,
-                        ),
-                        const SizedBox(width: 6),
-                        Flexible(
-                          child: Text(
-                            statusTitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: isSlow
-                                  ? const Color(0xFFFDE68A)
-                                  : Colors.white70,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  AnimatedSize(
-                    duration: const Duration(milliseconds: 240),
-                    curve: Curves.easeOutCubic,
-                    child: isSlow
-                        ? Padding(
-                            padding: const EdgeInsets.only(top: 8),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  canManualRetry
-                                      ? '已等待 ${_chartLoadElapsedSec}s，可继续等待或重新拉取'
-                                      : '已等待 ${_chartLoadElapsedSec}s，请保持网络畅通',
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(
-                                    color: Colors.white54,
-                                    fontSize: 11.5,
-                                    fontFeatures: [
-                                      ui.FontFeature.tabularFigures(),
-                                    ],
-                                  ),
-                                ),
-                                if (canManualRetry) ...[
-                                  const SizedBox(height: 12),
-                                  OutlinedButton.icon(
-                                    onPressed: _retry,
-                                    icon: const Icon(
-                                      Icons.refresh_rounded,
-                                      size: 16,
-                                    ),
-                                    label: const Text('重新加载'),
-                                    style: OutlinedButton.styleFrom(
-                                      foregroundColor: Colors.white,
-                                      side: const BorderSide(
-                                        color: Colors.white24,
-                                      ),
-                                      visualDensity: VisualDensity.compact,
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          )
-                        : const SizedBox.shrink(),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
+      return Center(child: _buildPlayButton());
     }
     if (_error != null) {
       return Center(
@@ -2321,78 +2058,13 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
       sidePanel: scrollableControls,
       alwaysShowSettings: isDesktopMode && !_fullscreen,
     );
-    final Widget content;
-    if (usePhoneLayout && !_fullscreen) {
-      // 不再使用 SliverFillRemaining：它在计算 child 的 intrinsic height 时会
-      // 与子树里的 LayoutBuilder 在 debug 构建中断言冲突，导致整个内容区黑屏。
-      content = CustomScrollView(
-        slivers: [
-          SliverToBoxAdapter(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [stage, summary, controls],
-            ),
-          ),
-        ],
-      );
-    } else if (usePhoneLayout) {
-      final stageSide = math.min(width, height);
-      content = Stack(
-        fit: StackFit.expand,
-        children: [
-          AnimatedAlign(
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
-            alignment: _showFullscreenControls
-                ? const Alignment(0, -0.45)
-                : Alignment.center,
-            child: SizedBox.square(dimension: stageSide, child: stage),
-          ),
-          Positioned(
-            left: 8,
-            right: 8,
-            bottom: 8,
-            child: IgnorePointer(
-              ignoring: !_showFullscreenControls,
-              child: AnimatedSlide(
-                duration: const Duration(milliseconds: 220),
-                curve: Curves.easeOutCubic,
-                offset: _showFullscreenControls
-                    ? Offset.zero
-                    : const Offset(0, 0.25),
-                child: AnimatedOpacity(
-                  duration: const Duration(milliseconds: 200),
-                  curve: Curves.easeOutCubic,
-                  opacity: _showFullscreenControls ? 1 : 0,
-                  child: SafeArea(
-                    top: false,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(14),
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: const Color(0xEB1C1D29),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: Colors.white12),
-                        ),
-                        child: controls,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      );
-    } else {
-      content = ChartPreviewResponsiveLayout(
-        stage: stage,
-        summary: summary,
-        controls: controls,
-        fullscreen: _fullscreen,
-        controlsVisible: !_fullscreen || _showFullscreenControls,
-      );
-    }
+    final content = ChartPreviewResponsiveLayout(
+      stage: stage,
+      summary: summary,
+      controls: controls,
+      fullscreen: _fullscreen,
+      controlsVisible: !_fullscreen || _showFullscreenControls,
+    );
     final focusedContent = Focus(
       autofocus: true,
       onKeyEvent: _handleKeyEvent,
@@ -2426,16 +2098,10 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
   }
 
   void _retry() {
-    _audioSlowTimer?.cancel();
-    _videoSlowTimer?.cancel();
     _videoBufferingTimer?.cancel();
     setState(() {
       _loading = true;
-      _chartLoadElapsedSec = 0;
       _error = null;
-      _audioLoading = false;
-      _audioSlow = false;
-      _videoSlow = false;
       _videoBuffering = false;
       _audioFailed = false;
       _audioReady = false;
@@ -2568,131 +2234,15 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
     final stageChild = _playing && !_captureBoundaryVisible
         ? _buildStage(chart)
         : RepaintBoundary(key: _chartBoundaryKey, child: _buildStage(chart));
-    final networkOverlay = _buildNetworkStatusOverlay();
     return AspectRatio(
       aspectRatio: 1,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: _fullscreen ? _handleFullscreenSurfaceTap : null,
-            child: stageChild,
-          ),
-          if (networkOverlay != null)
-            Positioned(
-              left: 16,
-              right: 16,
-              bottom: 14,
-              child: Center(child: networkOverlay),
-            ),
-        ],
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _fullscreen ? _handleFullscreenSurfaceTap : null,
+        child: stageChild,
       ),
     );
   }
-
-  Widget? _buildNetworkStatusOverlay() {
-    final waitingStart = _playRequested && !_playing;
-    String? message;
-    var showSwitchCover = false;
-    var accentColor = const Color(0xFF93C5FD);
-
-    if (waitingStart && _audioLoading) {
-      message = _audioSlow
-          ? '网络较慢，正在缓冲音频，就绪后自动播放…'
-          : '音频缓冲中，就绪后自动播放…';
-      if (_audioSlow) accentColor = const Color(0xFFFBBF24);
-    } else if (waitingStart && _showVideo && _videoLoading) {
-      message = _videoSlow
-          ? '网络较慢，背景视频缓冲中…'
-          : '背景视频加载中，就绪后自动播放…';
-      showSwitchCover = true;
-      if (_videoSlow) accentColor = const Color(0xFFFBBF24);
-    } else if (_audioSlow && _audioLoading) {
-      message = '网络较慢，正在后台缓冲音频…';
-      accentColor = const Color(0xFFFBBF24);
-    } else if (_showVideo && (_videoSlow || _videoBuffering)) {
-      message = _videoBuffering ? '网络波动，背景视频缓冲中…' : '网络较慢，正在加载背景视频…';
-      showSwitchCover = true;
-      accentColor = const Color(0xFFFBBF24);
-    }
-
-    if (message == null) return null;
-
-    return Material(
-      color: Colors.transparent,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-        decoration: BoxDecoration(
-          color: const Color(0xE6151824),
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: accentColor.withValues(alpha: 0.48)),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.42),
-              blurRadius: 14,
-              offset: const Offset(0, 4),
-            ),
-          ],
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox.square(
-              dimension: 14,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                color: accentColor,
-              ),
-            ),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                message,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-            if (showSwitchCover) ...[
-              const SizedBox(width: 8),
-              InkWell(
-                borderRadius: BorderRadius.circular(999),
-                onTap: () {
-                  unawaited(_setShowCover(true));
-                  _showToast('已切换为封面背景');
-                },
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: Colors.white24),
-                  ),
-                  child: const Text(
-                    '切回封面',
-                    style: TextStyle(
-                      color: Color(0xFFE2E8F0),
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildChartSummary(SimaiChart chart) {
     final counts = chart.noteCounts;
     final showDesigner =
@@ -2828,7 +2378,9 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Row(
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
                     children: [
                       Container(
                         padding: const EdgeInsets.symmetric(
@@ -2851,7 +2403,6 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
                         ),
                       ),
                       if (_abLoop.isActive) ...[
-                        const SizedBox(width: 6),
                         Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 8,
@@ -2992,7 +2543,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
               const SizedBox(height: 4),
               _buildQuickActionStrip(alwaysShowSettings: alwaysShowSettings),
               const SizedBox(height: 2),
-              _buildTransportControls(sidePanel: sidePanel),
+              _buildTransportControls(),
               _buildControlStatus(
                 chart,
                 sidePanel: sidePanel,
@@ -3202,23 +2753,38 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
     );
   }
 
-  Widget _buildTransportControls({required bool sidePanel}) {
-    final isWaitingStart = _playRequested && !_playing;
-    final primaryButton = IconButton.filled(
-      onPressed: _togglePlayback,
-      icon: isWaitingStart
+  Widget _buildPlayButton() {
+    final waiting = _playRequested && !_playing;
+    final busy =
+        _loading ||
+        (!_audioReady && !_audioFailed) ||
+        waiting ||
+        (_showVideo && (_videoLoading || _videoBuffering));
+    return IconButton.filled(
+      onPressed: _loading ? null : _togglePlayback,
+      icon: busy
           ? SizedBox.square(
               dimension: 22,
               child: CircularProgressIndicator(
                 strokeWidth: 2.4,
-                color: Theme.of(context).colorScheme.onPrimary,
+                color: _loading
+                    ? Colors.white
+                    : Theme.of(context).colorScheme.onPrimary,
               ),
             )
           : Icon(_playing ? Icons.pause : Icons.play_arrow),
-      tooltip: isWaitingStart ? '正在缓冲，点击取消' : '播放/暂停 (Space)',
+      tooltip: _loading
+          ? null
+          : waiting
+          ? '正在缓冲，点击取消'
+          : '播放/暂停 (Space)',
       iconSize: 28,
       padding: const EdgeInsets.all(10),
     );
+  }
+
+  Widget _buildTransportControls() {
+    final primaryButton = _buildPlayButton();
     final secondaryButtons = <Widget>[
       _controlButton(
         Icons.keyboard_double_arrow_left,
@@ -3247,7 +2813,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
       ),
     ];
     final row = Row(
-      mainAxisSize: sidePanel ? MainAxisSize.min : MainAxisSize.max,
+      mainAxisSize: MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         ...secondaryButtons.take(2),
@@ -3259,8 +2825,9 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
         ...auxiliaryButtons,
       ],
     );
-    if (!sidePanel) return row;
-    return SingleChildScrollView(scrollDirection: Axis.horizontal, child: row);
+    return Center(
+      child: SingleChildScrollView(scrollDirection: Axis.horizontal, child: row),
+    );
   }
 
   Widget _buildControlStatus(
@@ -3330,8 +2897,10 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
         ],
       );
     }
-    return Row(
-      children: [const SizedBox(width: 12), time, const Spacer(), ...actions],
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [time, ...actions],
     );
   }
 
@@ -3392,7 +2961,6 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
       showFps: _showFps,
       showVideo: _showVideo,
       showCover: _showCover,
-      videoLoading: _videoLoading,
       videoError: _videoError,
       videoServer: _videoServer,
       musicVolume: _musicVolume,
