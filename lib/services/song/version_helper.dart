@@ -25,6 +25,8 @@ class VersionHelper {
     'maimai でらっくす BUDDiES': 'DX2024',
     'maimai でらっくす PRiSM': 'DX2025',
     'maimai でらっくす PRiSM PLUS': 'DX2026',
+    'maimai でらっくす CiRCLE': 'DX2027',
+    'maimai でらっくす MAGiCAL': 'DX2028',
   };
 
   // 简化后的版本名称的排序权重
@@ -50,6 +52,8 @@ class VersionHelper {
     'DX2024': 200,
     'DX2025': 210,
     'DX2026': 220,
+    'DX2027': 230,
+    'DX2028': 240,
     // 未知版本排在最后
     '未知版本': 999,
   };
