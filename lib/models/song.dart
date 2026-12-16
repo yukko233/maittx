@@ -82,6 +82,15 @@ class Difficulty {
   // TODO: 考虑添加 fromJson 工厂构造函数，以便更方便地解析 JSON
 }
 
+// 宴会场（Utage）谱面不参与常规 Rating 计算，其定数在底层数据中只是为了对齐
+// 标级而统一赋予的占位值（小数 .0 对应普通等级，.7 对应 + 等级）。
+// 游戏内原生以问号标级显示：x.0 => "x?"，x.7 => "x+?"。
+String formatUtageDifficultyValue(double value) {
+  final int integerPart = value.floor();
+  final double decimalPart = value - integerPart;
+  return decimalPart >= 0.5 ? '$integerPart+?' : '$integerPart?';
+}
+
 // 定义一个类来表示一首歌曲的数据
 class Song {
   String id; // 歌曲唯一标识符
@@ -138,6 +147,19 @@ class Song {
       bpm: bpm ?? this.bpm,
       isFavorite: isFavorite ?? this.isFavorite,
     );
+  }
+
+  /// 是否为宴会场（Utage）谱面
+  bool get isUtage => category == '宴会场' || chartType == '宴会场';
+
+  /// 谱面定数的显示文本。
+  /// 宴会场谱面使用游戏内原生问号标级（x.0 -> "x?"，x.7 -> "x+?"），
+  /// 其余谱面保持带小数点的原定数显示。
+  String difficultyDisplayValue(Difficulty difficulty) {
+    if (!isUtage) {
+      return difficulty.value.toString();
+    }
+    return formatUtageDifficultyValue(difficulty.value);
   }
 
   // TODO: 考虑添加 fromJson 工厂构造函数，以便更方便地解析 JSON

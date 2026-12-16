@@ -797,7 +797,9 @@ class _B50PageState extends State<B50Page> {
 
                                   // 定数
                                   Text(
-                                    ds.toStringAsFixed(1),
+                                    (song?.isUtage ?? false)
+                                        ? formatUtageDifficultyValue(ds)
+                                        : ds.toStringAsFixed(1),
                                     style: const TextStyle(
                                       fontWeight: FontWeight.bold,
                                       fontSize: 13,

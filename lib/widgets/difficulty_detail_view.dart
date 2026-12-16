@@ -441,7 +441,7 @@ class _DifficultyDetailViewState extends State<DifficultyDetailView> {
                     ),
                     const SizedBox(width: 8),
                     Text(
-                      widget.difficulty.value.toString(),
+                      widget.song.difficultyDisplayValue(widget.difficulty),
                       style: TextStyle(
                         color: widget.difficulty.color,
                         fontWeight: FontWeight.bold,

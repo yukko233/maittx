@@ -286,7 +286,9 @@ class SongCard extends StatelessWidget {
                                         ),
                                         child: _buildDifficultyChip(
                                           context,
-                                          difficulty.value.toString(),
+                                          song.difficultyDisplayValue(
+                                            difficulty,
+                                          ),
                                           difficulty.color,
                                         ),
                                       ),
