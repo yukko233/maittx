@@ -172,13 +172,21 @@ class _B50PageState extends State<B50Page> {
     for (var chart in dxCharts) {
       final double ds = _safeParseDouble(chart['ds']);
       final double achievements = _safeParseDouble(chart['achievements']);
-      chart['dx_rating'] = RatingHelper.calculateDxRating(ds, achievements);
+      chart['dx_rating'] = RatingHelper.calculateDxRating(
+        ds,
+        achievements,
+        fc: chart['fc']?.toString() ?? '',
+      );
     }
 
     for (var chart in sdCharts) {
       final double ds = _safeParseDouble(chart['ds']);
       final double achievements = _safeParseDouble(chart['achievements']);
-      chart['dx_rating'] = RatingHelper.calculateDxRating(ds, achievements);
+      chart['dx_rating'] = RatingHelper.calculateDxRating(
+        ds,
+        achievements,
+        fc: chart['fc']?.toString() ?? '',
+      );
     }
 
     int compareCharts(dynamic a, dynamic b) {

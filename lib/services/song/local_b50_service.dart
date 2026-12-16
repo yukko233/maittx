@@ -146,7 +146,11 @@ class LocalB50Service {
           }
 
           // 计算DX Rating
-          final int dxRating = RatingHelper.calculateDxRating(ds, achievements);
+          final int dxRating = RatingHelper.calculateDxRating(
+            ds,
+            achievements,
+            fc: fc,
+          );
 
           // 查找歌曲信息
           final songInfo = findSongById(songData, songId);

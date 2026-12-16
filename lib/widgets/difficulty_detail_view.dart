@@ -1114,6 +1114,7 @@ class _DifficultyDetailViewState extends State<DifficultyDetailView> {
                     final TextEditingController controller =
                         TextEditingController();
                     double? previewValue;
+                    bool previewAp = false;
                     String? errorText;
                     await showDialog(
                       context: context,
@@ -1127,6 +1128,7 @@ class _DifficultyDetailViewState extends State<DifficultyDetailView> {
                               previewRating = RatingHelper.calculateDxRating(
                                 ds,
                                 previewValue!,
+                                fc: previewAp ? 'ap' : null,
                               );
                               titleText =
                                   '定数$ds\n达成率${previewValue!.toStringAsFixed(4)}%\nRating: $previewRating';
@@ -1177,6 +1179,19 @@ class _DifficultyDetailViewState extends State<DifficultyDetailView> {
                                         ),
                                       ),
                                     ),
+                                  CheckboxListTile(
+                                    dense: true,
+                                    contentPadding: EdgeInsets.zero,
+                                    controlAffinity:
+                                        ListTileControlAffinity.leading,
+                                    title: const Text(
+                                      'AP / AP+（+1 Rating）',
+                                      style: TextStyle(fontSize: 13),
+                                    ),
+                                    value: previewAp,
+                                    onChanged: (value) =>
+                                        setState(() => previewAp = value ?? false),
+                                  ),
                                 ],
                               ),
                               actions: [

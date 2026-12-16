@@ -3,8 +3,9 @@
 import 'package:flutter/material.dart';
 
 class RatingHelper {
-  // 根据定数和达成率计算DX Rating值
-  static int calculateDxRating(double ds, double achievements) {
+  // 根据定数、达成率与 FC 状态计算 DX Rating 值。
+  // AP / AP+ 在 UserRating.ApBonusTable 中各有 +1 单曲 Rating 加成。
+  static int calculateDxRating(double ds, double achievements, {String? fc}) {
     // 达成率上限为100.5%
     double cappedAchievements = achievements > 100.5 ? 100.5 : achievements;
 
@@ -12,7 +13,11 @@ class RatingHelper {
     double ratingFactor = getRatingFactor(cappedAchievements);
 
     // 计算DX Rating值并向下取整
-    return (ds * (cappedAchievements / 100) * ratingFactor).floor();
+    final baseRating = (ds * (cappedAchievements / 100) * ratingFactor).floor();
+
+    final normalizedFc = fc?.trim().toLowerCase() ?? '';
+    final apBonus = normalizedFc == 'ap' || normalizedFc == 'app' ? 1 : 0;
+    return baseRating + apBonus;
   }
 
   // 根据达成率获取评级系数
