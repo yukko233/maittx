@@ -1991,7 +1991,9 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
     if (chart == null || chartId == null) return;
     final url = Uri.https('maimai.lxns.net', '/chart', {
       'chart_id': '$chartId',
-      'difficulty': '${chart.inoteNumber - 2}',
+      // 宴会场：1P(inote_2) => difficulty=0，2P(inote_102) => difficulty=1
+      'difficulty':
+          '${widget.song.category == '宴会场' ? (chart.inoteNumber == 102 ? 1 : 0) : chart.inoteNumber - 2}',
       'beat': chart.beatAt(_position.value).round().toString(),
     });
     await Clipboard.setData(ClipboardData(text: url.toString()));
@@ -3359,13 +3361,19 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
       }
     }
     if (widget.song.category == '宴会场') {
-      return result.where((value) => value == 2 || value == 3).toList();
+      // LXNS 宴会场谱面：1P 为 &inote_2=，2P 为 &inote_102=（不存在 inote_3）。
+      final utage = <int>[];
+      if (result.contains(2)) utage.add(2);
+      if (RegExp(r'^\s*&inote_102=', multiLine: true).hasMatch(text)) {
+        utage.add(102);
+      }
+      return utage;
     }
     return result;
   }
 
   String _labelForInote(int inote) {
-    if (widget.song.category == '宴会场') return inote == 3 ? '2P' : '1P';
+    if (widget.song.category == '宴会场') return inote == 102 ? '2P' : '1P';
     return switch (inote) {
       2 => 'Basic',
       3 => 'Advanced',

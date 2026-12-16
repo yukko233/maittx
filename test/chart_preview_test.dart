@@ -28,15 +28,21 @@ void main() {
         ).chartId,
         10834,
       );
-      expect(
-        ChartPreviewRequest.fromSong(
-          _song('100998', 'DX2026', '宴会场', 'DX'),
-          _difficulty('2P', 'DX'),
-        ),
-        isA<ChartPreviewRequest>()
-            .having((value) => value.chartId, 'chartId', 100998)
-            .having((value) => value.inoteNumber, 'inote', 3),
+      final utage1p = ChartPreviewRequest.fromSong(
+        _song('100998', 'DX2026', '宴会场', 'DX'),
+        _difficulty('1P', 'DX'),
       );
+      expect(utage1p.chartId, 100998);
+      expect(utage1p.difficulty, 0);
+      expect(utage1p.inoteNumber, 2);
+      final utage2p = ChartPreviewRequest.fromSong(
+        _song('100998', 'DX2026', '宴会场', 'DX'),
+        _difficulty('2P', 'DX'),
+      );
+      expect(utage2p.chartId, 100998);
+      expect(utage2p.difficulty, 1);
+      // LXNS 宴会场 2P 谱面段号为 inote_102（不是普通谱的 difficulty + 2）
+      expect(utage2p.inoteNumber, 102);
     });
 
     test('普通难度按标签而不是页面索引映射', () {
@@ -47,6 +53,31 @@ void main() {
       expect(request.chartId, 11811);
       expect(request.difficulty, 4);
       expect(request.inoteNumber, 6);
+    });
+
+    test('宴会场 1P/2P 分别解析 &inote_2 与 &inote_102 段', () {
+      const source = r'''
+&title=[宴]测试
+&lv_2=13?
+&des_2=谱师1P
+&inote_2=
+(180){4}1,2,3,4,
+E
+
+&lv_102=13+?
+&des_102=谱师2P
+&inote_102=
+(180){4}5,6,7,8,
+E
+''';
+      final oneP = SimaiChartParser().parse(source, 2);
+      expect(oneP.inoteNumber, 2);
+      expect(oneP.designer, '谱师1P');
+      expect(oneP.notes.map((note) => note.lane).toList(), [1, 2, 3, 4]);
+      final twoP = SimaiChartParser().parse(source, 102);
+      expect(twoP.inoteNumber, 102);
+      expect(twoP.designer, '谱师2P');
+      expect(twoP.notes.map((note) => note.lane).toList(), [5, 6, 7, 8]);
     });
   });
 

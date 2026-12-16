@@ -18,14 +18,19 @@ class ChartPreviewRequest {
   final int chartId;
   final int difficulty;
   final String difficultyLabel;
+  final bool isUtage;
 
   const ChartPreviewRequest({
     required this.chartId,
     required this.difficulty,
     required this.difficultyLabel,
+    this.isUtage = false,
   });
 
-  int get inoteNumber => difficulty + 2;
+  // 宴会场（Utage）谱面在 LXNS 谱面文件中的段号：
+  // 1P 谱面为 &inote_2=，2P 谱面为 &inote_102=（不是普通谱的 difficulty + 2）。
+  int get inoteNumber =>
+      isUtage ? (difficulty == 1 ? 102 : 2) : difficulty + 2;
 
   String get chartUrl => 'https://assets2.lxns.net/maimai/chart/$chartId.txt';
 
@@ -63,6 +68,7 @@ class ChartPreviewRequest {
       chartId: chartId,
       difficulty: difficulty,
       difficultyLabel: chartDifficulty.label,
+      isUtage: isUtage,
     );
   }
 
