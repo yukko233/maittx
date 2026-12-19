@@ -46,9 +46,9 @@
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>需要访问您的相册以选择头像图片</string>
+	<string>需要访问您的相册以选择头像或用于识图搜歌</string>
 	<key>NSCameraUsageDescription</key>
-	<string>需要访问您的相机以拍摄头像图片</string>
+	<string>需要访问您的相机以拍摄头像或用于拍照搜歌</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>需要权限将剪裁后的图片保存到相册</string>
 	<key>LSApplicationQueriesSchemes</key>

@@ -165,6 +165,14 @@ class _HomePageState extends State<HomePage> {
               },
             ),
           if (_selectedIndex == 0)
+            IconButton(
+              icon: const Icon(Icons.camera_alt_outlined),
+              tooltip: '拍照 / 识图搜歌',
+              onPressed: () {
+                _songListPageKey.currentState?.openPhotoSongSearch();
+              },
+            ),
+          if (_selectedIndex == 0)
             GestureDetector(
               onTap: () {
                 _songListPageKey.currentState?.toggleFilterOptionsVisibility();

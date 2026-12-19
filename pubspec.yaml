@@ -70,6 +70,9 @@ dependencies:
   html: ^0.15.5
   file: ^7.0.1
   qr: ^4.0.1
+  tflite_flutter: ^0.12.1
+  google_mlkit_text_recognition: ^1.0.3
+  camera: ^0.12.2
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -103,6 +106,7 @@ flutter:
     - assets/chart/answer/break/
     - assets/chart/answer/ex/
     - assets/chart/answer/slide/
+    - assets/models/mobilenet_v3_large_embedder.tflite
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/assets-and-images/#resolution-aware.

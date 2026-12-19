@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:maittx/widgets/song_card.dart'; // 引入 SongCard
 import 'package:maittx/models/song.dart'; // 导入 Song 模型
 import 'package:maittx/page/song_detail_page.dart'; // Import SongDetailPage
+import 'package:maittx/page/photo_song_search_page.dart';
 import 'package:maittx/services/song/song_search_service.dart';
 import 'package:maittx/services/song/song_service.dart'; // 导入 SongService
 import 'package:maittx/services/storage/favorite_service.dart'; // 导入 FavoriteService
@@ -102,6 +103,32 @@ class SongListPageState extends State<SongListPage> {
 
   // 当前的难度搜索条件（用于点击跳转）
   List<String> _currentDifficultySearch = [];
+
+  /// 打开拍照 / 识图搜歌页面
+  Future<void> openPhotoSongSearch() async {
+    if (_songs.isEmpty) {
+      Fluttertoast.showToast(msg: '曲库尚未加载完成，请稍后再试');
+      return;
+    }
+    final customAliases = await _customAliasService.getAllCustomAliases();
+    if (!mounted) return;
+    final selectedQuery = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PhotoSongSearchPage(
+          songs: _songs,
+          customAliasesBySongId: customAliases,
+        ),
+      ),
+    );
+    if (!mounted || selectedQuery == null || selectedQuery.trim().isEmpty) {
+      return;
+    }
+    setState(() {
+      _searchController.text = selectedQuery.trim();
+      _filterOptionsVisible = false;
+    });
+  }
 
   // 生成搜索状态描述
   String _generateSearchDescription() {
@@ -660,6 +687,11 @@ class SongListPageState extends State<SongListPage> {
                       decoration: InputDecoration(
                         hintText: '输入关键词搜索歌曲',
                         prefixIcon: const Icon(Icons.search, size: 18),
+                        suffixIcon: IconButton(
+                          icon: const Icon(Icons.camera_alt_outlined, size: 18),
+                          tooltip: '拍照 / 识图搜歌',
+                          onPressed: openPhotoSongSearch,
+                        ),
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(20.0),
                           borderSide: BorderSide.none,

@@ -1,4 +1,6 @@
 import org.gradle.api.tasks.compile.JavaCompile
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 allprojects {
     repositories {
@@ -42,6 +44,25 @@ gradle.beforeProject {
         if (plugins.hasPlugin("com.android.library")) {
             extensions.configure<com.android.build.api.dsl.LibraryExtension> {
                 compileSdk = 36
+            }
+        }
+    }
+}
+
+// 对齐第三方插件的 Kotlin jvmTarget 与其 Java targetCompatibility，
+// 避免 JDK 21 + AGP 9 下出现 Inconsistent JVM Target Compatibility（如 tflite_flutter）。
+gradle.projectsEvaluated {
+    subprojects {
+        if (plugins.hasPlugin("com.android.library")) {
+            val javaTarget = tasks.withType<JavaCompile>()
+                .firstOrNull { !it.targetCompatibility.isNullOrBlank() }
+                ?.targetCompatibility
+            if (!javaTarget.isNullOrBlank()) {
+                tasks.withType<KotlinCompile>().configureEach {
+                    compilerOptions {
+                        jvmTarget.set(JvmTarget.fromTarget(javaTarget))
+                    }
+                }
             }
         }
     }
