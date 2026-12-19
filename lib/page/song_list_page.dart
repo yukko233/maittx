@@ -687,11 +687,6 @@ class SongListPageState extends State<SongListPage> {
                       decoration: InputDecoration(
                         hintText: '输入关键词搜索歌曲',
                         prefixIcon: const Icon(Icons.search, size: 18),
-                        suffixIcon: IconButton(
-                          icon: const Icon(Icons.camera_alt_outlined, size: 18),
-                          tooltip: '拍照 / 识图搜歌',
-                          onPressed: openPhotoSongSearch,
-                        ),
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(20.0),
                           borderSide: BorderSide.none,

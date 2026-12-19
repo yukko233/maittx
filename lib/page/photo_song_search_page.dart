@@ -65,21 +65,35 @@ class _PhotoSongSearchPageState extends State<PhotoSongSearchPage>
     super.dispose();
   }
 
+  Future<void> _releaseCamera() async {
+    final oldController = _cameraController;
+    if (oldController == null) return;
+    if (mounted) {
+      setState(() {
+        _cameraController = null;
+        _torchOn = false;
+      });
+    } else {
+      _cameraController = null;
+      _torchOn = false;
+    }
+    try {
+      await oldController.dispose();
+    } catch (e) {
+      debugPrint('释放相机失败: $e');
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused) {
-      final oldController = _cameraController;
-      if (oldController != null) {
-        if (mounted) {
-          setState(() => _cameraController = null);
-        } else {
-          _cameraController = null;
-        }
-        oldController.dispose();
-      }
+      unawaited(_releaseCamera());
     } else if (state == AppLifecycleState.resumed) {
-      if (_cameraController == null && !_cameraInitializing) {
-        _initCamera();
+      if (mounted &&
+          (ModalRoute.of(context)?.isCurrent ?? false) &&
+          _cameraController == null &&
+          !_cameraInitializing) {
+        unawaited(_initCamera());
       }
     }
   }
@@ -547,6 +561,11 @@ class _PhotoSongSearchPageState extends State<PhotoSongSearchPage>
     if (!mounted) return;
     if (selectedTitle != null && selectedTitle.isNotEmpty) {
       Navigator.of(context).pop(selectedTitle);
+      return;
+    }
+    // 若在结果弹窗中打开过歌曲详情导致相机被释放，关闭弹窗回到拍照页后自动恢复预览
+    if (_cameraController == null && !_cameraInitializing) {
+      unawaited(_initCamera());
     }
   }
 
@@ -580,8 +599,11 @@ class _PhotoSongSearchPageState extends State<PhotoSongSearchPage>
       margin: const EdgeInsets.only(bottom: 8),
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
-        onTap: () {
-          Navigator.push(
+        onTap: () async {
+          // 进入歌曲详情/谱面预览前彻底释放相机 Surface，避免 Android 高刷屏被锁 60Hz
+          await _releaseCamera();
+          if (!mounted) return;
+          await Navigator.push(
             context,
             MaterialPageRoute(builder: (_) => SongDetailPage(song: song)),
           );
