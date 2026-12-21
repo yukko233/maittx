@@ -670,6 +670,20 @@ class _PhotoSongSearchPageState extends State<PhotoSongSearchPage>
                           ),
                       ],
                     ),
+                    if (song.difficulties.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 4,
+                        runSpacing: 4,
+                        children: [
+                          for (final difficulty in song.difficulties)
+                            _buildDifficultyTag(
+                              song.difficultyDisplayValue(difficulty),
+                              difficulty.color,
+                            ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -1169,6 +1183,26 @@ class _PhotoSongSearchPageState extends State<PhotoSongSearchPage>
       child: Text(
         text,
         style: TextStyle(fontSize: 11, color: fg, fontWeight: FontWeight.w500),
+      ),
+    );
+  }
+
+  Widget _buildDifficultyTag(String value, Color color) {
+    final textColor =
+        color.computeLuminance() > 0.5 ? Colors.black : Colors.white;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(
+        value,
+        style: TextStyle(
+          fontSize: 11,
+          color: textColor,
+          fontWeight: FontWeight.bold,
+        ),
       ),
     );
   }
