@@ -3,6 +3,93 @@ import 'dart:typed_data';
 
 import 'package:maittx/services/maimai/chart_engine/chart_answer_event.dart';
 
+/// 8-channel category volume levels for chart preview SFX mixing
+/// (`answer`, `tapHold`, `breakSe`, `slide`, `breakSlide`, `ex`, `touch`,
+/// `touchHold`). Each value is normalized to `[0.0, 1.0]`.
+class ChartSfxVolumes {
+  const ChartSfxVolumes({
+    this.answer = 1.0,
+    this.tapHold = 1.0,
+    this.breakSe = 1.0,
+    this.slide = 1.0,
+    this.breakSlide = 1.0,
+    this.ex = 1.0,
+    this.touch = 1.0,
+    this.touchHold = 1.0,
+  });
+
+  final double answer;
+  final double tapHold;
+  final double breakSe;
+  final double slide;
+  final double breakSlide;
+  final double ex;
+  final double touch;
+  final double touchHold;
+
+  double gainFor(ChartAnswerSound sound) => switch (sound) {
+    ChartAnswerSound.answerTick => answer,
+    ChartAnswerSound.tap => tapHold,
+    ChartAnswerSound.breakTap || ChartAnswerSound.breakNote => breakSe,
+    ChartAnswerSound.slide => slide,
+    ChartAnswerSound.breakSlide || ChartAnswerSound.breakSlideEnd => breakSlide,
+    ChartAnswerSound.ex => ex,
+    ChartAnswerSound.touch || ChartAnswerSound.touchHoldRiser => touch,
+    ChartAnswerSound.hanabi => touchHold,
+  };
+
+  Map<ChartAnswerSound, double> toSoundGains() => {
+    for (final sound in ChartAnswerSound.values) sound: gainFor(sound),
+  };
+
+  ChartSfxVolumes copyWith({
+    double? answer,
+    double? tapHold,
+    double? breakSe,
+    double? slide,
+    double? breakSlide,
+    double? ex,
+    double? touch,
+    double? touchHold,
+  }) => ChartSfxVolumes(
+    answer: _clamp(answer ?? this.answer),
+    tapHold: _clamp(tapHold ?? this.tapHold),
+    breakSe: _clamp(breakSe ?? this.breakSe),
+    slide: _clamp(slide ?? this.slide),
+    breakSlide: _clamp(breakSlide ?? this.breakSlide),
+    ex: _clamp(ex ?? this.ex),
+    touch: _clamp(touch ?? this.touch),
+    touchHold: _clamp(touchHold ?? this.touchHold),
+  );
+
+  static double _clamp(double value) =>
+      (value.isFinite ? value : 1.0).clamp(0.0, 1.0).toDouble();
+
+  @override
+  bool operator ==(Object other) =>
+      other is ChartSfxVolumes &&
+      (other.answer - answer).abs() < 1e-6 &&
+      (other.tapHold - tapHold).abs() < 1e-6 &&
+      (other.breakSe - breakSe).abs() < 1e-6 &&
+      (other.slide - slide).abs() < 1e-6 &&
+      (other.breakSlide - breakSlide).abs() < 1e-6 &&
+      (other.ex - ex).abs() < 1e-6 &&
+      (other.touch - touch).abs() < 1e-6 &&
+      (other.touchHold - touchHold).abs() < 1e-6;
+
+  @override
+  int get hashCode => Object.hash(
+    answer,
+    tapHold,
+    breakSe,
+    slide,
+    breakSlide,
+    ex,
+    touch,
+    touchHold,
+  );
+}
+
 /// Decoded interleaved stereo float32 PCM clip at [sampleRate] Hz.
 class ChartSfxPcm {
   const ChartSfxPcm({required this.samples, required this.sampleRate});
@@ -137,6 +224,7 @@ class ChartSfxTrackRenderer {
   ChartSfxTrackRenderer({
     required List<ChartAnswerEvent> events,
     required Map<ChartAnswerSound, ChartSfxPcm> clips,
+    Map<ChartAnswerSound, double> soundGains = const {},
     List<ChartTouchHoldSpan> touchHoldSpans = const [],
     required this.startChartTime,
     required double speed,
@@ -146,6 +234,7 @@ class ChartSfxTrackRenderer {
        _streams = _buildStreams(
          events: events,
          clips: clips,
+         soundGains: soundGains,
          startChartTime: startChartTime,
          speed: speed.isFinite && speed > 0 ? speed : 1.0,
          answerOffsetMs: answerOffsetMs,
@@ -154,6 +243,7 @@ class ChartSfxTrackRenderer {
        _riserStream = _buildRiserStream(
          spans: touchHoldSpans,
          clip: clips[ChartAnswerSound.touchHoldRiser],
+         gain: soundGains[ChartAnswerSound.touchHoldRiser] ?? 1.0,
          startChartTime: startChartTime,
          speed: speed.isFinite && speed > 0 ? speed : 1.0,
          answerOffsetMs: answerOffsetMs,
@@ -228,6 +318,7 @@ class ChartSfxTrackRenderer {
   static List<_SfxKindStream> _buildStreams({
     required List<ChartAnswerEvent> events,
     required Map<ChartAnswerSound, ChartSfxPcm> clips,
+    required Map<ChartAnswerSound, double> soundGains,
     required Duration startChartTime,
     required double speed,
     required int answerOffsetMs,
@@ -252,6 +343,8 @@ class ChartSfxTrackRenderer {
         if (sound == ChartAnswerSound.touchHoldRiser) continue;
         final clip = clips[sound];
         if (clip == null || clip.frameCount <= 0) continue;
+        final gain = (soundGains[sound] ?? 1.0).clamp(0.0, 1.0).toDouble();
+        if (gain <= 0.0) continue;
 
         if (sound == ChartAnswerSound.answerTick) {
           if (sourceStartUs - lastAnswerChartUs < _answerMergeGapUs) {
@@ -269,6 +362,7 @@ class ChartSfxTrackRenderer {
     final result = <_SfxKindStream>[];
     byKind.forEach((sound, starts) {
       final clip = clips[sound]!;
+      final gain = (soundGains[sound] ?? 1.0).clamp(0.0, 1.0).toDouble();
       final fadeSeconds = _sustainedSounds.contains(sound)
           ? _sustainedFadeSeconds
           : _percussiveFadeSeconds;
@@ -278,6 +372,7 @@ class ChartSfxTrackRenderer {
           starts: starts,
           clip: clip,
           fadeFrames: fadeFrames,
+          gain: gain,
         ),
       );
     });
@@ -287,12 +382,19 @@ class ChartSfxTrackRenderer {
   static _RiserSpanStream? _buildRiserStream({
     required List<ChartTouchHoldSpan> spans,
     required ChartSfxPcm? clip,
+    required double gain,
     required Duration startChartTime,
     required double speed,
     required int answerOffsetMs,
     required int sampleRate,
   }) {
-    if (spans.isEmpty || clip == null || clip.frameCount <= 0) return null;
+    final clampedGain = gain.clamp(0.0, 1.0).toDouble();
+    if (spans.isEmpty ||
+        clip == null ||
+        clip.frameCount <= 0 ||
+        clampedGain <= 0.0) {
+      return null;
+    }
     final startUs = startChartTime.inMicroseconds;
     final offsetUs = answerOffsetMs * 1000;
     final usToOutputFrames = sampleRate / (Duration.microsecondsPerSecond * speed);
@@ -334,6 +436,7 @@ class ChartSfxTrackRenderer {
       samples: clip.samples,
       clipFrames: clip.frameCount,
       maxSpanFrames: maxSpanFrames,
+      gain: clampedGain,
     );
   }
 }
@@ -346,6 +449,7 @@ class _SfxKindStream {
     required this.samples,
     required this.clipFrames,
     required this.maxSpanFrames,
+    required this.gain,
   });
 
   final Int64List starts;
@@ -354,11 +458,13 @@ class _SfxKindStream {
   final Float32List samples;
   final int clipFrames;
   final int maxSpanFrames;
+  final double gain;
 
   static _SfxKindStream create({
     required List<int> starts,
     required ChartSfxPcm clip,
     required int fadeFrames,
+    required double gain,
   }) {
     final count = starts.length;
     final clipFrames = clip.frameCount;
@@ -390,6 +496,7 @@ class _SfxKindStream {
       samples: clip.samples,
       clipFrames: clipFrames,
       maxSpanFrames: maxSpan,
+      gain: gain,
     );
   }
 
@@ -418,9 +525,10 @@ class _SfxKindStream {
         var srcIdx = (lo - start) << 1;
         var dstIdx = (lo - chunkStart) << 1;
         final frames = steadyEnd - lo;
+        final streamGain = gain;
         for (var f = 0; f < frames; f++) {
-          out[dstIdx] += samples[srcIdx];
-          out[dstIdx + 1] += samples[srcIdx + 1];
+          out[dstIdx] += samples[srcIdx] * streamGain;
+          out[dstIdx + 1] += samples[srcIdx + 1] * streamGain;
           srcIdx += 2;
           dstIdx += 2;
         }
@@ -433,10 +541,11 @@ class _SfxKindStream {
         final invFadeLen = fadeLen > 0 ? 1.0 / fadeLen : 0.0;
         var srcIdx = (fadeLo - start) << 1;
         var dstIdx = (fadeLo - chunkStart) << 1;
+        final streamGain = gain;
         for (var frame = fadeLo; frame < hi; frame++) {
-          final gain = (end - frame) * invFadeLen;
-          out[dstIdx] += samples[srcIdx] * gain;
-          out[dstIdx + 1] += samples[srcIdx + 1] * gain;
+          final frameGain = (end - frame) * invFadeLen * streamGain;
+          out[dstIdx] += samples[srcIdx] * frameGain;
+          out[dstIdx + 1] += samples[srcIdx + 1] * frameGain;
           srcIdx += 2;
           dstIdx += 2;
         }
@@ -469,6 +578,7 @@ class _RiserSpanStream {
     required this.samples,
     required this.clipFrames,
     required this.maxSpanFrames,
+    required this.gain,
   });
 
   final Int64List starts;
@@ -478,6 +588,7 @@ class _RiserSpanStream {
   final Float32List samples;
   final int clipFrames;
   final int maxSpanFrames;
+  final double gain;
 
   bool mixInto(int chunkStart, int frameCount, Float32List out) {
     final count = starts.length;
@@ -505,9 +616,10 @@ class _RiserSpanStream {
       for (var frame = lo; frame < hi; frame++) {
         final srcFrame = (baseOffset + (frame - start)) % clipFrames;
         final srcIdx = srcFrame << 1;
-        final gain = frame >= fadeStart ? (end - frame) * invFadeLen : 1.0;
-        out[dstIdx] += samples[srcIdx] * gain;
-        out[dstIdx + 1] += samples[srcIdx + 1] * gain;
+        final frameGain =
+            (frame >= fadeStart ? (end - frame) * invFadeLen : 1.0) * gain;
+        out[dstIdx] += samples[srcIdx] * frameGain;
+        out[dstIdx + 1] += samples[srcIdx + 1] * frameGain;
         dstIdx += 2;
       }
     }

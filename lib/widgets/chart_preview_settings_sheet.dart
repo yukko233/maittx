@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:maittx/services/maimai/chart_engine/chart_answer_event.dart';
 import 'package:maittx/services/maimai/chart_engine/chart_answer_sounds.dart';
 import 'package:maittx/services/maimai/chart_engine/chart_preview_audio_controller.dart';
+import 'package:maittx/services/maimai/chart_engine/chart_sfx_track_renderer.dart';
 
 /// 谱面预览设置面板状态快照与操作回调集合。
 class ChartPreviewSettingsDelegate {
@@ -39,6 +40,7 @@ class ChartPreviewSettingsDelegate {
   final int breakSoundType;
   final int exSoundType;
   final int slideSoundType;
+  final ChartSfxVolumes sfxVolumes;
 
   final ValueChanged<double> onHiSpeedChanged;
   final ValueChanged<double> onSpeedChanged;
@@ -69,6 +71,7 @@ class ChartPreviewSettingsDelegate {
   final ValueChanged<int> onBreakSoundTypeChanged;
   final ValueChanged<int> onExSoundTypeChanged;
   final ValueChanged<int> onSlideSoundTypeChanged;
+  final ValueChanged<ChartSfxVolumes> onSfxVolumesChanged;
   final ValueChanged<ChartAnswerSound> onPlayAnswerPreview;
   final VoidCallback onResetAudioSettings;
 
@@ -105,6 +108,7 @@ class ChartPreviewSettingsDelegate {
     required this.breakSoundType,
     required this.exSoundType,
     required this.slideSoundType,
+    required this.sfxVolumes,
     required this.onHiSpeedChanged,
     required this.onSpeedChanged,
     required this.onAlwaysKeepHiSpeedChanged,
@@ -134,6 +138,7 @@ class ChartPreviewSettingsDelegate {
     required this.onBreakSoundTypeChanged,
     required this.onExSoundTypeChanged,
     required this.onSlideSoundTypeChanged,
+    required this.onSfxVolumesChanged,
     required this.onPlayAnswerPreview,
     required this.onResetAudioSettings,
   });
@@ -417,9 +422,9 @@ class ChartPreviewSettingsContent extends StatelessWidget {
       _sliderWithStepper(
         label: '流速 (Hi-Speed)',
         value: delegate.hiSpeed,
-        min: 3.0,
-        max: 9.0,
-        divisions: 24,
+        min: 1.0,
+        max: 10.0,
+        divisions: 36,
         step: 0.25,
         valueLabel: delegate.hiSpeed.toStringAsFixed(2),
         onChanged: delegate.onHiSpeedChanged,
@@ -564,7 +569,7 @@ class ChartPreviewSettingsContent extends StatelessWidget {
         delegate.onAnswerEnabledChanged,
       ),
       _sliderSetting(
-        label: '正解音音量',
+        label: '正解音总音量',
         value: delegate.soundVolume,
         min: 0,
         max: 1,
@@ -572,6 +577,7 @@ class ChartPreviewSettingsContent extends StatelessWidget {
         valueLabel: '${(delegate.soundVolume * 100).round()}%',
         onChanged: delegate.onSoundVolumeChanged,
       ),
+      _categoryVolumesSection(),
       if (ChartAnswerSounds.hasSelectableVariants) _answerSoundTypeSetting(),
       const Divider(color: Colors.white12, height: 12),
       _switchSetting(
@@ -628,6 +634,105 @@ class ChartPreviewSettingsContent extends StatelessWidget {
         ),
       ),
     ];
+  }
+
+  Widget _categoryVolumesSection() {
+    final v = delegate.sfxVolumes;
+    return Theme(
+      data: ThemeData.dark().copyWith(dividerColor: Colors.transparent),
+      child: ExpansionTile(
+        tilePadding: EdgeInsets.zero,
+        childrenPadding: const EdgeInsets.only(bottom: 6),
+        title: const Text(
+          '判定分类音量',
+          style: TextStyle(color: Colors.white, fontSize: 14),
+        ),
+        iconColor: Colors.white70,
+        collapsedIconColor: Colors.white54,
+        children: [
+          _sliderSetting(
+            label: 'TAP / HOLD 音',
+            value: v.tapHold,
+            min: 0,
+            max: 1,
+            divisions: 20,
+            valueLabel: '${(v.tapHold * 100).round()}%',
+            onChanged: (next) =>
+                delegate.onSfxVolumesChanged(v.copyWith(tapHold: next)),
+          ),
+          _sliderSetting(
+            label: 'BREAK 判定音',
+            value: v.breakSe,
+            min: 0,
+            max: 1,
+            divisions: 20,
+            valueLabel: '${(v.breakSe * 100).round()}%',
+            onChanged: (next) =>
+                delegate.onSfxVolumesChanged(v.copyWith(breakSe: next)),
+          ),
+          _sliderSetting(
+            label: 'EX 判定音',
+            value: v.ex,
+            min: 0,
+            max: 1,
+            divisions: 20,
+            valueLabel: '${(v.ex * 100).round()}%',
+            onChanged: (next) =>
+                delegate.onSfxVolumesChanged(v.copyWith(ex: next)),
+          ),
+          _sliderSetting(
+            label: 'SLIDE 行进音',
+            value: v.slide,
+            min: 0,
+            max: 1,
+            divisions: 20,
+            valueLabel: '${(v.slide * 100).round()}%',
+            onChanged: (next) =>
+                delegate.onSfxVolumesChanged(v.copyWith(slide: next)),
+          ),
+          _sliderSetting(
+            label: 'BREAK SLIDE 音',
+            value: v.breakSlide,
+            min: 0,
+            max: 1,
+            divisions: 20,
+            valueLabel: '${(v.breakSlide * 100).round()}%',
+            onChanged: (next) =>
+                delegate.onSfxVolumesChanged(v.copyWith(breakSlide: next)),
+          ),
+          _sliderSetting(
+            label: 'TOUCH / 持续音',
+            value: v.touch,
+            min: 0,
+            max: 1,
+            divisions: 20,
+            valueLabel: '${(v.touch * 100).round()}%',
+            onChanged: (next) =>
+                delegate.onSfxVolumesChanged(v.copyWith(touch: next)),
+          ),
+          _sliderSetting(
+            label: '烟花特效音',
+            value: v.touchHold,
+            min: 0,
+            max: 1,
+            divisions: 20,
+            valueLabel: '${(v.touchHold * 100).round()}%',
+            onChanged: (next) =>
+                delegate.onSfxVolumesChanged(v.copyWith(touchHold: next)),
+          ),
+          _sliderSetting(
+            label: '击打引导音（Answer）',
+            value: v.answer,
+            min: 0,
+            max: 1,
+            divisions: 20,
+            valueLabel: '${(v.answer * 100).round()}%',
+            onChanged: (next) =>
+                delegate.onSfxVolumesChanged(v.copyWith(answer: next)),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _answerSoundTypeSetting() {

@@ -1824,9 +1824,30 @@ class SimaiChartPainter extends CustomPainter {
     return _fireworkTimesCache!;
   }
 
+  /// Maps display Hi-Speed (`1.0..10.0`) to note approach speed units (`200..1100`).
+  static double _noteSpeedValue(double speed) =>
+      ((speed + 1.0) * 100.0).clamp(100.0, 5000.0);
+
+  /// Maps display Hi-Speed (`1.0..10.0`) to touch approach speed units (`175..900`).
+  static double _touchSpeedValue(double speed) {
+    final raw = speed >= 4.5
+        ? (speed - 1.0) * 100.0
+        : 175.0 + (speed - 1.0) * 50.0;
+    return raw.clamp(100.0, 5000.0);
+  }
+
+  /// Speed-dependent timing adjustment in seconds for the scale-to-move handoff.
+  static double _speedAdjustSeconds(double noteSpeedValue) {
+    final ratio = noteSpeedValue / 150.0;
+    return (ratio - 1.0) * (-0.5 / ratio) * 1.6 / 60.0;
+  }
+
+  double _effectiveDisplayHiSpeed() => alwaysKeepHiSpeed
+      ? hiSpeed / math.max(playbackSpeed, 0.01)
+      : hiSpeed;
+
   double _lookAheadTime() {
-    // LXNS only enlarges the coarse window for <HS> multipliers below 1;
-    // faster notes must not shorten the normal base window.
+    // Enlarge the coarse window only for <HS> multipliers below 1.
     final minNoteHiSpeed = _minNoteHiSpeedCache ??= chart.notes.fold<double>(
       1.0,
       (minimum, note) {
@@ -1835,11 +1856,12 @@ class SimaiChartPainter extends CustomPainter {
       },
     );
 
-    const conversionFactor = 0.6;
-    final effectiveHiSpeed = alwaysKeepHiSpeed
-        ? hiSpeed * conversionFactor / math.max(playbackSpeed, 0.01)
-        : hiSpeed * conversionFactor;
-    return 2.25 / math.max(effectiveHiSpeed * minNoteHiSpeed, 0.0001);
+    final displaySpeed = _effectiveDisplayHiSpeed();
+    final tapApproach =
+        480.0 / (_noteSpeedValue(displaySpeed) * minNoteHiSpeed);
+    final touchApproach =
+        300.0 / (_touchSpeedValue(displaySpeed) * minNoteHiSpeed);
+    return math.max(tapApproach, touchApproach) + 0.05;
   }
 
   int _visibleStartIndex(double now, int endExclusive) {
@@ -1959,14 +1981,21 @@ class SimaiChartPainter extends CustomPainter {
     }
 
     final direction = note.hiSpeed < 0 ? -1.0 : 1.0;
+    final noteSpeedValue =
+        _noteSpeedValue(_effectiveDisplayHiSpeed()) *
+        math.max(note.hiSpeed.abs(), 0.0001);
     final halfApproach = approachTime / 2;
+    final speedAdjust = _speedAdjustSeconds(noteSpeedValue);
+    final adjustedDiff = timeDiff - speedAdjust;
     late final double distance;
     late final double scale;
-    if (timeDiff > halfApproach) {
+    if (adjustedDiff > halfApproach) {
       distance = radius * (1 + direction * (0.25 - 1));
-      scale = 1 - (timeDiff - halfApproach) / halfApproach;
+      scale = 1 - (adjustedDiff - halfApproach) / halfApproach;
     } else if (timeDiff >= 0) {
-      final progress = 1 - timeDiff / halfApproach;
+      final ratio = noteSpeedValue / 150.0;
+      final progress =
+          1 - timeDiff / halfApproach - (1.0 / 120.0) * (ratio - 1.0);
       distance = radius * (1 + direction * (0.25 - 1 + 0.75 * progress));
       scale = 1;
     } else if (holdWindow && note.kind == SimaiNoteKind.hold) {
@@ -2421,7 +2450,8 @@ class SimaiChartPainter extends CustomPainter {
     final speedDegPerMsCapped = math.min(speedDegPerMs, 1.08);
     final visibilityStart = note.time - _approachTime(note);
     if (now < visibilityStart) return 0;
-    return -speedDegPerMsCapped *
+    // Positive radians rotate clockwise in Flutter's Y-down Canvas.
+    return speedDegPerMsCapped *
         math.pi /
         180 *
         (_animationSeconds(now - visibilityStart) * 1000);
@@ -2565,13 +2595,13 @@ class SimaiChartPainter extends CustomPainter {
   double approachTimeFor(SimaiChartNote note) => _approachTime(note);
 
   double _approachTime(SimaiChartNote note) {
-    // LXNS converts the displayed 3..9 value before applying the 2250ms
-    // approach constant: (2 / 3) * 0.9 = 0.6.
-    const hiSpeedConversionFactor = 0.6;
-    final effectiveHiSpeed = alwaysKeepHiSpeed
-        ? hiSpeed * hiSpeedConversionFactor / math.max(playbackSpeed, 0.01)
-        : hiSpeed * hiSpeedConversionFactor;
-    return 2.25 / math.max(effectiveHiSpeed * note.hiSpeed.abs(), 0.0001);
+    final displaySpeed = _effectiveDisplayHiSpeed();
+    final noteMult = math.max(note.hiSpeed.abs(), 0.0001);
+    if (note.kind == SimaiNoteKind.touch ||
+        note.kind == SimaiNoteKind.touchHold) {
+      return 300.0 / (_touchSpeedValue(displaySpeed) * noteMult);
+    }
+    return 480.0 / (_noteSpeedValue(displaySpeed) * noteMult);
   }
 
   Color _mixColor(Color from, Color to, double amount) {
@@ -3107,7 +3137,7 @@ class SimaiChartPainter extends CustomPainter {
   ) {
     final until = note.time - now;
     final active = note.kind == SimaiNoteKind.touchHold && now > note.time;
-    final approach = _approachTime(note) * 0.9;
+    final approach = _approachTime(note);
     final tailWindow = _touchTailWindow;
     final visibilityWindow = note.kind == SimaiNoteKind.touchHold
         ? note.duration + tailWindow
@@ -3140,9 +3170,17 @@ class SimaiChartPainter extends CustomPainter {
       isHold: isHold,
       closedDistance: closedDistance,
     );
-    final progress4 = progress * progress * progress * progress;
+    // Quartic touch petal closing curve.
+    final p2 = progress * progress;
+    final p3 = p2 * progress;
+    final p4 = p3 * progress;
+    final closingCurve =
+        (3.5 * p4 - 3.75 * p3 + 1.45 * p2 - 0.05 * progress + 0.0005).clamp(
+          0.0,
+          1.0,
+        );
     final petalDistance =
-        openDistance - (openDistance - closedDistance) * progress4;
+        openDistance - (openDistance - closedDistance) * closingCurve;
     final combinedAlpha = (alpha * petalAlpha).clamp(0.0, 1.0);
     final paints = _touchPaintsFor(
       strokeWidth: strokeWidth,

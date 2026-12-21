@@ -227,11 +227,13 @@ class ChartAnswerEventBuilder {
                 ? ChartAnswerEventKind.exTap
                 : ChartAnswerEventKind.touchHoldHead,
           );
-          if (note.hasFirework) {
-            add(note.time, ChartAnswerEventKind.hanabi);
-          }
           if (note.duration >= minHoldTailSeconds) {
             add(note.time + note.duration, ChartAnswerEventKind.touchHoldTail);
+            if (note.hasFirework) {
+              add(note.time + note.duration, ChartAnswerEventKind.hanabi);
+            }
+          } else if (note.hasFirework) {
+            add(note.time, ChartAnswerEventKind.hanabi);
           }
         case SimaiNoteKind.slide:
           if (note.headlessMode == null && note.isStar) {

@@ -29,6 +29,7 @@ import 'package:maittx/services/maimai/chart_engine/chart_ab_loop.dart';
 import 'package:maittx/services/maimai/chart_engine/chart_gif_exporter.dart';
 import 'package:maittx/services/maimai/chart_engine/chart_transport_queue.dart';
 import 'package:maittx/services/maimai/chart_engine/chart_preview_audio_controller.dart';
+import 'package:maittx/services/maimai/chart_engine/chart_sfx_track_renderer.dart';
 import 'package:maittx/services/maimai/chart_engine/chart_time_mapping.dart';
 import 'package:maittx/services/maimai/chart_engine/preview_audio_frame.dart';
 import 'package:maittx/services/maimai/chart_engine/simai_chart_painter.dart';
@@ -109,6 +110,8 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
   int _breakSoundType = ChartPreviewAudioController.minBreakSoundType;
   int _exSoundType = ChartPreviewAudioController.minExSoundType;
   int _slideSoundType = ChartPreviewAudioController.minSlideSoundType;
+  ChartSfxVolumes _sfxVolumes = const ChartSfxVolumes();
+  Timer? _sfxVolumeUpdateTimer;
   String _selectedDifficultyLabel = '';
   String? _rawChartText;
   int _settingsTabIndex = 0;
@@ -192,7 +195,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
       final judgment = prefs.getString('${_settingsPrefix}judgment');
       setState(() {
         _hiSpeed = (prefs.getDouble('${_settingsPrefix}hiSpeed') ?? _hiSpeed)
-            .clamp(3.0, 9.0)
+            .clamp(1.0, 10.0)
             .toDouble();
         _speed = (prefs.getDouble('${_settingsPrefix}speed') ?? _speed)
             .clamp(
@@ -279,6 +282,33 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
                   ChartPreviewAudioController.minSlideSoundType,
                   ChartPreviewAudioController.maxSlideSoundType,
                 );
+        _sfxVolumes = ChartSfxVolumes(
+          answer: (prefs.getDouble('${_settingsPrefix}volAnswer') ?? 1.0)
+              .clamp(0.0, 1.0)
+              .toDouble(),
+          tapHold: (prefs.getDouble('${_settingsPrefix}volTapHold') ?? 1.0)
+              .clamp(0.0, 1.0)
+              .toDouble(),
+          breakSe: (prefs.getDouble('${_settingsPrefix}volBreak') ?? 1.0)
+              .clamp(0.0, 1.0)
+              .toDouble(),
+          slide: (prefs.getDouble('${_settingsPrefix}volSlide') ?? 1.0)
+              .clamp(0.0, 1.0)
+              .toDouble(),
+          breakSlide:
+              (prefs.getDouble('${_settingsPrefix}volBreakSlide') ?? 1.0)
+                  .clamp(0.0, 1.0)
+                  .toDouble(),
+          ex: (prefs.getDouble('${_settingsPrefix}volEx') ?? 1.0)
+              .clamp(0.0, 1.0)
+              .toDouble(),
+          touch: (prefs.getDouble('${_settingsPrefix}volTouch') ?? 1.0)
+              .clamp(0.0, 1.0)
+              .toDouble(),
+          touchHold: (prefs.getDouble('${_settingsPrefix}volTouchHold') ?? 1.0)
+              .clamp(0.0, 1.0)
+              .toDouble(),
+        );
         final fps = prefs.getInt('${_settingsPrefix}fps') ?? _fpsLimit;
         _fpsLimit = const {0, 60, 120}.contains(fps) ? fps : 0;
         _showFps = prefs.getBool('${_settingsPrefix}showFps') ?? _showFps;
@@ -354,6 +384,20 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
         prefs.setInt('${_settingsPrefix}breakType', _breakSoundType),
         prefs.setInt('${_settingsPrefix}exType', _exSoundType),
         prefs.setInt('${_settingsPrefix}slideType', _slideSoundType),
+        prefs.setDouble('${_settingsPrefix}volAnswer', _sfxVolumes.answer),
+        prefs.setDouble('${_settingsPrefix}volTapHold', _sfxVolumes.tapHold),
+        prefs.setDouble('${_settingsPrefix}volBreak', _sfxVolumes.breakSe),
+        prefs.setDouble('${_settingsPrefix}volSlide', _sfxVolumes.slide),
+        prefs.setDouble(
+          '${_settingsPrefix}volBreakSlide',
+          _sfxVolumes.breakSlide,
+        ),
+        prefs.setDouble('${_settingsPrefix}volEx', _sfxVolumes.ex),
+        prefs.setDouble('${_settingsPrefix}volTouch', _sfxVolumes.touch),
+        prefs.setDouble(
+          '${_settingsPrefix}volTouchHold',
+          _sfxVolumes.touchHold,
+        ),
         prefs.setInt('${_settingsPrefix}fps', _fpsLimit),
         prefs.setBool('${_settingsPrefix}showFps', _showFps),
         prefs.setBool('${_settingsPrefix}soundEnabled', _answerEnabled),
@@ -428,6 +472,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
         breakSoundType: _breakSoundType,
         exSoundType: _exSoundType,
         slideSoundType: _slideSoundType,
+        sfxVolumes: _sfxVolumes,
       );
       if (!mounted) return;
       setState(() {
@@ -1225,6 +1270,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
     _fullscreenControlsTimer?.cancel();
     _speedUpdateTimer?.cancel();
     _offsetUpdateTimer?.cancel();
+    _sfxVolumeUpdateTimer?.cancel();
     _videoBufferingTimer?.cancel();
     _renderCache.clear();
     _settingsRevision.dispose();
@@ -3192,6 +3238,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
       breakSoundType: _breakSoundType,
       exSoundType: _exSoundType,
       slideSoundType: _slideSoundType,
+      sfxVolumes: _sfxVolumes,
       onHiSpeedChanged: (value) => _updateSetting(() => _hiSpeed = value),
       onSpeedChanged: (value) => unawaited(_setSpeed(value)),
       onAlwaysKeepHiSpeedChanged: (value) =>
@@ -3255,6 +3302,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
       onBreakSoundTypeChanged: (value) => unawaited(_setBreakSoundType(value)),
       onExSoundTypeChanged: (value) => unawaited(_setExSoundType(value)),
       onSlideSoundTypeChanged: (value) => unawaited(_setSlideSoundType(value)),
+      onSfxVolumesChanged: _setSfxVolumes,
       onPlayAnswerPreview: _audioController.playAnswerPreview,
       onResetAudioSettings: () => unawaited(_resetAudioSettings()),
     );
@@ -3297,6 +3345,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
     await _audioController.setBreakSoundType(_breakSoundType);
     await _audioController.setExSoundType(_exSoundType);
     await _audioController.setSlideSoundType(_slideSoundType);
+    await _audioController.setSfxVolumes(_sfxVolumes);
     await _audioController.setSpeed(_speed);
   }
 
@@ -3513,8 +3562,19 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
     });
   }
 
+  void _setSfxVolumes(ChartSfxVolumes volumes) {
+    if (volumes == _sfxVolumes) return;
+    _updateSetting(() => _sfxVolumes = volumes);
+    _sfxVolumeUpdateTimer?.cancel();
+    _sfxVolumeUpdateTimer = Timer(const Duration(milliseconds: 60), () {
+      if (!mounted) return;
+      unawaited(_audioController.setSfxVolumes(_sfxVolumes));
+    });
+  }
+
   Future<void> _resetAudioSettings() async {
     _offsetUpdateTimer?.cancel();
+    _sfxVolumeUpdateTimer?.cancel();
     _updateSetting(() {
       _musicVolume = 0.8;
       _soundVolume = 0.5;
@@ -3528,6 +3588,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
       _breakSoundType = ChartPreviewAudioController.minBreakSoundType;
       _exSoundType = ChartPreviewAudioController.minExSoundType;
       _slideSoundType = ChartPreviewAudioController.minSlideSoundType;
+      _sfxVolumes = const ChartSfxVolumes();
     });
     _audioController.setVolumes(
       music: _musicVolume,

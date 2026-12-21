@@ -146,6 +146,7 @@ class ChartPreviewAudioController {
   int _breakSoundType = minBreakSoundType;
   int _exSoundType = minExSoundType;
   int _slideSoundType = minSlideSoundType;
+  ChartSfxVolumes _sfxVolumes = const ChartSfxVolumes();
   bool _audioAvailable = false;
   String? _webMusicUrl;
   Timer? _webMusicStartTimer;
@@ -172,6 +173,7 @@ class ChartPreviewAudioController {
   int get breakSoundType => _breakSoundType;
   int get exSoundType => _exSoundType;
   int get slideSoundType => _slideSoundType;
+  ChartSfxVolumes get sfxVolumes => _sfxVolumes;
   Object? get lastError => _lastError;
 
   AudioSource? _previewSourceFor(ChartAnswerSound sound) => switch (sound) {
@@ -240,6 +242,7 @@ class ChartPreviewAudioController {
     int breakSoundType = minBreakSoundType,
     int exSoundType = minExSoundType,
     int slideSoundType = minSlideSoundType,
+    ChartSfxVolumes sfxVolumes = const ChartSfxVolumes(),
   }) {
     final generation = ++_generation;
     _disposed = false;
@@ -268,6 +271,7 @@ class ChartPreviewAudioController {
       minSlideSoundType,
       maxSlideSoundType,
     );
+    _sfxVolumes = sfxVolumes;
     final task = _prepare(generation, musicUrl);
     _prepareTask = task;
     return task.whenComplete(() {
@@ -974,6 +978,27 @@ class ChartPreviewAudioController {
     _rescheduleSfx(answer: true, judge: false);
   }
 
+  /// Updates the 8-channel category volumes.
+  Future<void> setSfxVolumes(ChartSfxVolumes volumes) async {
+    if (_sfxVolumes == volumes) return;
+    final answerChanged = (volumes.answer - _sfxVolumes.answer).abs() >= 1e-6;
+    final otherChanged =
+        (volumes.tapHold - _sfxVolumes.tapHold).abs() >= 1e-6 ||
+        (volumes.breakSe - _sfxVolumes.breakSe).abs() >= 1e-6 ||
+        (volumes.slide - _sfxVolumes.slide).abs() >= 1e-6 ||
+        (volumes.breakSlide - _sfxVolumes.breakSlide).abs() >= 1e-6 ||
+        (volumes.ex - _sfxVolumes.ex).abs() >= 1e-6 ||
+        (volumes.touch - _sfxVolumes.touch).abs() >= 1e-6 ||
+        (volumes.touchHold - _sfxVolumes.touchHold).abs() >= 1e-6;
+    _sfxVolumes = volumes;
+    if (otherChanged || answerChanged) {
+      _rescheduleSfx(
+        answer: otherChanged && _answerEnabled,
+        judge: answerChanged && _judgeEnabled,
+      );
+    }
+  }
+
   /// Immediately plays the given answer clip so the settings page can let
   /// users audition sound types.
   void playAnswerPreview(ChartAnswerSound sound) {
@@ -1212,6 +1237,7 @@ class ChartPreviewAudioController {
       events: _events,
       touchHoldSpans: isAnswer ? _touchHoldSpans : const [],
       clips: isAnswer ? _currentAnswerClips() : _currentJudgeClips(),
+      soundGains: _sfxVolumes.toSoundGains(),
       startChartTime: chartStartPosition,
       speed: _speed,
       answerOffsetMs: isAnswer ? _answerOffsetMs : _judgeOffsetMs,

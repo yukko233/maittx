@@ -700,6 +700,38 @@ void main() {
       expect(guideBuf[55200 * 2], 0.0);
       expect(answerJudgeBuf[51600 * 2], closeTo(0.25, 0.001));
     });
+
+    test('判定分类音量独立缩放并支持单路静音', () {
+      final clip = ChartSfxPcm(
+        sampleRate: 48000,
+        samples: Float32List.fromList(List<double>.filled(240 * 2, 0.5)),
+      );
+      final events = [
+        ChartAnswerEvent(
+          time: Duration.zero,
+          kinds: const {
+            ChartAnswerEventKind.tap,
+            ChartAnswerEventKind.breakNote,
+          },
+        ),
+      ];
+      const volumes = ChartSfxVolumes(tapHold: 0.4, breakSe: 0.0);
+      final renderer = ChartSfxTrackRenderer(
+        events: events,
+        clips: {
+          ChartAnswerSound.tap: clip,
+          ChartAnswerSound.breakTap: clip,
+          ChartAnswerSound.breakNote: clip,
+        },
+        soundGains: volumes.toSoundGains(),
+        startChartTime: Duration.zero,
+        speed: 1.0,
+        answerOffsetMs: 0,
+      );
+      final out = Float32List(240 * 2);
+      renderer.renderF32(0, 240, out);
+      expect(out[0], closeTo(0.2, 0.001));
+    });
   });
 }
 
