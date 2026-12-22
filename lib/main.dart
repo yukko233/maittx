@@ -28,7 +28,10 @@ Future<void> main() async {
     await JustAudioBackground.init(
       androidNotificationChannelId: 'com.maittx.music.channel.audio',
       androidNotificationChannelName: '音乐播放',
-      androidNotificationOngoing: true,
+      // audio_service 断言要求：当 androidStopForegroundOnPause 为 false 时
+      // androidNotificationOngoing 必须为 false（前台服务常驻本身即保持通知常驻），
+      // 否则 Debug 模式下会抛出 AssertionError 导致 runApp() 未执行而白屏。
+      androidNotificationOngoing: false,
       // Android 12+ 在后台（例如从通知点播放）重新拉起前台服务可能抛出
       // ForegroundServiceStartNotAllowedException；Android 17 的“后台音频
       // 强化”进一步要求后台播放期间前台服务持续处于前台状态，否则播放
