@@ -525,6 +525,7 @@ class SimaiChartPainter extends CustomPainter {
   final ValueListenable<double> position;
   final bool isPlaying;
   final double hiSpeed;
+  final double? touchSpeed;
   final double playbackSpeed;
   final bool alwaysKeepHiSpeed;
   final String mirrorMode;
@@ -646,6 +647,7 @@ class SimaiChartPainter extends CustomPainter {
     SimaiChartRenderCache? renderCache,
     this.isPlaying = false,
     this.hiSpeed = 1,
+    this.touchSpeed,
     this.playbackSpeed = 1,
     this.alwaysKeepHiSpeed = false,
     this.mirrorMode = 'none',
@@ -1842,9 +1844,15 @@ class SimaiChartPainter extends CustomPainter {
     return (ratio - 1.0) * (-0.5 / ratio) * 1.6 / 60.0;
   }
 
+  double get _resolvedTouchSpeed => touchSpeed ?? hiSpeed;
+
   double _effectiveDisplayHiSpeed() => alwaysKeepHiSpeed
       ? hiSpeed / math.max(playbackSpeed, 0.01)
       : hiSpeed;
+
+  double _effectiveDisplayTouchSpeed() => alwaysKeepHiSpeed
+      ? _resolvedTouchSpeed / math.max(playbackSpeed, 0.01)
+      : _resolvedTouchSpeed;
 
   double _lookAheadTime() {
     // Enlarge the coarse window only for <HS> multipliers below 1.
@@ -1856,11 +1864,12 @@ class SimaiChartPainter extends CustomPainter {
       },
     );
 
-    final displaySpeed = _effectiveDisplayHiSpeed();
+    final displayNoteSpeed = _effectiveDisplayHiSpeed();
+    final displayTouchSpeed = _effectiveDisplayTouchSpeed();
     final tapApproach =
-        480.0 / (_noteSpeedValue(displaySpeed) * minNoteHiSpeed);
+        480.0 / (_noteSpeedValue(displayNoteSpeed) * minNoteHiSpeed);
     final touchApproach =
-        300.0 / (_touchSpeedValue(displaySpeed) * minNoteHiSpeed);
+        300.0 / (_touchSpeedValue(displayTouchSpeed) * minNoteHiSpeed);
     return math.max(tapApproach, touchApproach) + 0.05;
   }
 
@@ -2595,13 +2604,14 @@ class SimaiChartPainter extends CustomPainter {
   double approachTimeFor(SimaiChartNote note) => _approachTime(note);
 
   double _approachTime(SimaiChartNote note) {
-    final displaySpeed = _effectiveDisplayHiSpeed();
     final noteMult = math.max(note.hiSpeed.abs(), 0.0001);
     if (note.kind == SimaiNoteKind.touch ||
         note.kind == SimaiNoteKind.touchHold) {
-      return 300.0 / (_touchSpeedValue(displaySpeed) * noteMult);
+      return 300.0 /
+          (_touchSpeedValue(_effectiveDisplayTouchSpeed()) * noteMult);
     }
-    return 480.0 / (_noteSpeedValue(displaySpeed) * noteMult);
+    return 480.0 /
+        (_noteSpeedValue(_effectiveDisplayHiSpeed()) * noteMult);
   }
 
   Color _mixColor(Color from, Color to, double amount) {
@@ -4862,6 +4872,7 @@ class SimaiChartPainter extends CustomPainter {
       oldDelegate.chart != chart ||
       oldDelegate.isPlaying != isPlaying ||
       oldDelegate.hiSpeed != hiSpeed ||
+      oldDelegate.touchSpeed != touchSpeed ||
       oldDelegate.playbackSpeed != playbackSpeed ||
       oldDelegate.alwaysKeepHiSpeed != alwaysKeepHiSpeed ||
       oldDelegate.mirrorMode != mirrorMode ||

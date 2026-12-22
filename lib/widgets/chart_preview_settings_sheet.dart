@@ -9,6 +9,7 @@ import 'package:maittx/services/maimai/chart_engine/chart_sfx_track_renderer.dar
 /// 谱面预览设置面板状态快照与操作回调集合。
 class ChartPreviewSettingsDelegate {
   final double hiSpeed;
+  final double touchSpeed;
   final double speed;
   final bool alwaysKeepHiSpeed;
   final String mirrorMode;
@@ -43,6 +44,7 @@ class ChartPreviewSettingsDelegate {
   final ChartSfxVolumes sfxVolumes;
 
   final ValueChanged<double> onHiSpeedChanged;
+  final ValueChanged<double> onTouchSpeedChanged;
   final ValueChanged<double> onSpeedChanged;
   final ValueChanged<bool> onAlwaysKeepHiSpeedChanged;
   final ValueChanged<String> onMirrorModeChanged;
@@ -77,6 +79,7 @@ class ChartPreviewSettingsDelegate {
 
   const ChartPreviewSettingsDelegate({
     required this.hiSpeed,
+    required this.touchSpeed,
     required this.speed,
     required this.alwaysKeepHiSpeed,
     required this.mirrorMode,
@@ -110,6 +113,7 @@ class ChartPreviewSettingsDelegate {
     required this.slideSoundType,
     required this.sfxVolumes,
     required this.onHiSpeedChanged,
+    required this.onTouchSpeedChanged,
     required this.onSpeedChanged,
     required this.onAlwaysKeepHiSpeedChanged,
     required this.onMirrorModeChanged,
@@ -428,6 +432,16 @@ class ChartPreviewSettingsContent extends StatelessWidget {
         step: 0.25,
         valueLabel: delegate.hiSpeed.toStringAsFixed(2),
         onChanged: delegate.onHiSpeedChanged,
+      ),
+      _sliderWithStepper(
+        label: 'Touch 流速',
+        value: delegate.touchSpeed,
+        min: 1.0,
+        max: 10.0,
+        divisions: 36,
+        step: 0.25,
+        valueLabel: delegate.touchSpeed.toStringAsFixed(2),
+        onChanged: delegate.onTouchSpeedChanged,
       ),
       _sliderWithPresets(
         label: '播放倍速',

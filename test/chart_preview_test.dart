@@ -557,6 +557,62 @@ A1h,A2h[4:1],9,
       // 关闭保持流速时：动画时间尺度保持 1.0（随谱面倍速自然缩放）
       expect(slowNormal.animationTimeScale, closeTo(1.0, 1e-6));
     });
+
+    test('touchSpeed 独立控制 Touch 与 TouchHold 流速且不影响 Tap', () {
+      const source = '''
+&inote_5=
+(120){4}1,A1,Ch[4:1],
+''';
+      final chart = SimaiChartParser().parse(source, 5);
+      final tap = chart.notes[0];
+      final touch = chart.notes[1];
+      final touchHold = chart.notes[2];
+      final pos = ValueNotifier<double>(0);
+      addTearDown(pos.dispose);
+
+      final defaultPainter = SimaiChartPainter(
+        chart: chart,
+        position: pos,
+        hiSpeed: 6.0,
+      );
+      final fastTouchPainter = SimaiChartPainter(
+        chart: chart,
+        position: pos,
+        hiSpeed: 6.0,
+        touchSpeed: 9.0,
+      );
+      final slowTouchPainter = SimaiChartPainter(
+        chart: chart,
+        position: pos,
+        hiSpeed: 6.0,
+        touchSpeed: 3.0,
+      );
+
+      // Tap 流速仅由 hiSpeed 决定
+      expect(
+        fastTouchPainter.approachTimeFor(tap),
+        closeTo(defaultPainter.approachTimeFor(tap), 1e-6),
+      );
+      expect(
+        slowTouchPainter.approachTimeFor(tap),
+        closeTo(defaultPainter.approachTimeFor(tap), 1e-6),
+      );
+
+      // Touch 与 TouchHold 随 touchSpeed 增大而缩短接近时间
+      expect(
+        fastTouchPainter.approachTimeFor(touch),
+        lessThan(defaultPainter.approachTimeFor(touch)),
+      );
+      expect(
+        slowTouchPainter.approachTimeFor(touch),
+        greaterThan(defaultPainter.approachTimeFor(touch)),
+      );
+      expect(
+        fastTouchPainter.approachTimeFor(touchHold),
+        closeTo(fastTouchPainter.approachTimeFor(touch), 1e-6),
+      );
+      expect(fastTouchPainter.shouldRepaint(defaultPainter), isTrue);
+    });
   });
 
   group('ChartGifExporter rawRgba 编码', () {

@@ -84,6 +84,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
   Duration _lastFrameUpdate = Duration.zero;
   double _speed = 1;
   double _hiSpeed = 6;
+  double _touchSpeed = 6;
   bool _alwaysKeepHiSpeed = false;
   bool _slideRotation = false;
   bool _pinkSlideStart = false;
@@ -197,6 +198,10 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
         _hiSpeed = (prefs.getDouble('${_settingsPrefix}hiSpeed') ?? _hiSpeed)
             .clamp(1.0, 10.0)
             .toDouble();
+        _touchSpeed =
+            (prefs.getDouble('${_settingsPrefix}touchSpeed') ?? _hiSpeed)
+                .clamp(1.0, 10.0)
+                .toDouble();
         _speed = (prefs.getDouble('${_settingsPrefix}speed') ?? _speed)
             .clamp(
               ChartPreviewAudioController.minPlaybackSpeed,
@@ -359,6 +364,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
       final prefs = await SharedPreferences.getInstance();
       await Future.wait([
         prefs.setDouble('${_settingsPrefix}hiSpeed', _hiSpeed),
+        prefs.setDouble('${_settingsPrefix}touchSpeed', _touchSpeed),
         prefs.setDouble('${_settingsPrefix}speed', _speed),
         prefs.setBool('${_settingsPrefix}keepHiSpeed', _alwaysKeepHiSpeed),
         prefs.setBool('${_settingsPrefix}slideRotation', _slideRotation),
@@ -2270,6 +2276,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
               position: _position,
               isPlaying: _playing,
               hiSpeed: _hiSpeed,
+              touchSpeed: _touchSpeed,
               playbackSpeed: _speed,
               alwaysKeepHiSpeed: _alwaysKeepHiSpeed,
               mirrorMode: _mirrorMode,
@@ -3207,6 +3214,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
   ChartPreviewSettingsDelegate _buildSettingsDelegate() {
     return ChartPreviewSettingsDelegate(
       hiSpeed: _hiSpeed,
+      touchSpeed: _touchSpeed,
       speed: _speed,
       alwaysKeepHiSpeed: _alwaysKeepHiSpeed,
       mirrorMode: _mirrorMode,
@@ -3240,6 +3248,7 @@ class _ChartPreviewPageState extends State<ChartPreviewPage>
       slideSoundType: _slideSoundType,
       sfxVolumes: _sfxVolumes,
       onHiSpeedChanged: (value) => _updateSetting(() => _hiSpeed = value),
+      onTouchSpeedChanged: (value) => _updateSetting(() => _touchSpeed = value),
       onSpeedChanged: (value) => unawaited(_setSpeed(value)),
       onAlwaysKeepHiSpeedChanged: (value) =>
           _updateSetting(() => _alwaysKeepHiSpeed = value),
